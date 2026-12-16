@@ -1,31 +1,66 @@
 # Paper Lab
 
-**Can a forecast be right and still lose to a simple benchmark?** Run a small fictional market, compare eight rules and trace how a prediction becomes a simulated portfolio result. Everything runs offline on Python 3.9 or newer with the standard library. There is no account, data download or order interface.
+**Did a learning rule beat a simple allocation after trading costs?** On this invented 30-session path, the learner finished **$66.51 behind** a rule that kept two-thirds invested. Removing every trading fee still left a $64.73 gap. The useful question is why the learner changed its exposure when it did.
 
-## Run the example
+![Simulated return from February 5 to March 18. The learner lost 4.82% while the fixed rule gained 1.83%.](comparison.svg)
 
-From this directory run the checks and then the example.
+This is an offline Python exercise in evaluating a model. All prices, dates and balances are fictional inputs to a simulation. There is no brokerage connection, market data download or order interface. This single example cannot establish future performance.
+
+## Reproduce the comparison
+
+Python 3.9 or later, standard library only. Run these commands from the repository root.
 
 ```sh
 python3 -B -m unittest discover -s .
 python3 -B evaluate.py
+python3 -B showcase.py > replay.svg
 ```
 
-The report is Markdown on standard output. For the underlying records, import evaluate and call `evaluate.score(evaluate.fixture())`. This returns daily results, weekly comparisons, forecast outcomes, confidence groups and a decision history. All values are simulated. This is an evaluation exercise. It provides no evidence of future returns.
+The second command prints a Markdown report for all eight rules. The third renders the chart to a new file. The tests check the published figure and cost table against the code.
 
-## What to look for
+## Where the gap came from
 
-* Each alternative gets the same starting balance and final deposit. The daily net return removes that deposit before dividing by yesterday’s value. The cumulative return chains daily returns.
-* Cash, passive and a constant two-thirds allocation are the benchmarks. Trend and volatility rules vary market exposure. A small statistical learner estimates the probability of an up move given the direction over three past sessions. It uses smoothed counts of completed outcomes. The combined rule averages three targets. The economic rule demonstrates abstention when there is no validated input.
-* A decision at a close sets the target for the following close. It first earns the return between the next two closes. A flat market counts as no increase. The final two probabilities are unresolved. Forecast error is the mean squared distance between the predicted probability and the outcome. Compare against 0.25 for a constant 50 percent forecast.
-* The model’s confidence is the larger of the two class probabilities. An exact half is neutral. Do not infer statistical calibration from a handful of calls.
-* Trading costs are 0.10 percent per dollar traded. Weekly ranking subtracts the worst within-week drawdown from net return. It is a display convention. Partial weeks are labeled. The attribution compares prior exposure times the market move with the fixed rule, then separates fee differences. A missed rise or avoided loss is a retrospective comparison, never a claim that a particular order could have executed.
-* This fabricated path skips weekends but does not model an exchange calendar. Fractional positions, fills at a future close, cash yielding zero and simplified costs are deliberate limitations. There are no dividends, taxes, delays, spreads beyond the assumed charge or brokerage effects.
+Each alternative started with $1,000 and received another $100 after the last close. The final deposit raises account value without creating investment gains. The chart chains daily returns after removing deposits. A basis point (bp) is 0.01% of the amount traded.
 
-## Experiments
+| Cost per dollar traded | Learner value | Learner fees | Fixed value | Fixed fees | Learner minus fixed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 bp | $1,054.45 | $0.00 | $1,119.17 | $0.00 | −$64.73 |
+| 10 bp | $1,051.75 | $2.77 | $1,118.26 | $0.90 | −$66.51 |
+| 25 bp | $1,047.73 | $6.90 | $1,116.89 | $2.25 | −$69.16 |
 
-Use `simulate(BARS, bp=25)` to compare higher costs with the default and with zero. Keep scored primary records separate. Change a future close and verify that earlier decisions stay fixed. Check what happens when a contribution falls on a flat day. Never tune on a path and present the same path as a new test.
+The difference uses unrounded values. Each row replays the same prices and deposits from the beginning. At 10 bp, the learner traded $2,766.06 in total versus $901.08 for the fixed rule. A lower trading frequency is worth testing, but fees alone cannot explain this result.
 
-## Tests
+### Trace one wrong call
 
-The examples check accounting, forecast timing, shortened inputs, duplicate and rearranged dates, exposure and fee attribution, weekly aggregation and tampered records. The included input is entirely invented. No external license or API is needed to run the example.
+1. **February 20, decision.** The learner estimated an 8/14 chance of an increase and chose full exposure. It could use only outcomes resolved by that close.
+2. **February 23, simulated fill.** The next close was 104. The fixed rule kept two-thirds invested. Neither rule gets to apply this decision to the move into the fill.
+3. **February 24, outcome.** The price fell to 101. The extra one-third exposure cost the learner 0.962 percentage points relative to fixed. Fee differences cost another 0.032 points. The daily shortfall was 0.993 points before rounding the components.
+
+This date was selected retrospectively. The probability forecast incurred a squared error of 0.32653. A constant 50% forecast scores 0.25 on either outcome. The fixed allocation answers a different question about portfolio value.
+
+Across the path, the learner got **5 of 14 directional calls** right. Four more resolved forecasts were neutral. The first ten sessions were warmup. The final two forecasts remained unresolved. Mean squared probability error was **0.26962** across all 18 resolved forecasts. The sample is too small to judge calibration.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Invented closes] --> B[Signals at close]
+    B --> C[Next close fill]
+    C --> D[Cash, holdings and fees]
+    D --> E[Replay and reconcile]
+    E --> F[Daily and weekly returns]
+    B --> G[Resolve two closes later]
+    G --> H[Forecast error and confidence]
+```
+
+- **Benchmarks** include cash, passive investment and a fixed two-thirds allocation.
+- **Adaptive rules** follow trend, volatility or an online learner. The learner groups past observations by the direction of the preceding three-session move. It starts with five positive and five negative pseudo-observations and counts matching completed outcomes. A forecast above 55% sets full exposure, below 45% sets one-third and otherwise holds the two-thirds target. The combined rule averages all three targets.
+- **Abstention** is explicit. The economic rule remains in cash because these inputs contain no verified economic releases.
+
+For individual records, import `evaluate` and call `evaluate.score(evaluate.fixture())`. This validates the default replay before returning daily results, weekly comparisons, forecast outcomes, confidence bands and decisions. Use `simulate` directly for alternative fees. Weekly ranking subtracts maximum within-week drawdown from net return and marks partial weeks. Results are grouped by rule name even when record keys arrive in a different order.
+
+## What to test next
+
+Freeze a lower-turnover rule before generating a fresh price path. Compare it to both the learner and the fixed rule at equal contributions. Track turnover, exposure, net return and drawdown together. Keep losing paths in the report.
+
+This example skips weekends and does not represent an exchange calendar. It allows fractional positions, assumes fills at the next close and pays no interest on cash. It omits dividends, taxes, slippage and broker constraints. A flat session counts as no increase. The final two predictions have no completed outcome in this window.

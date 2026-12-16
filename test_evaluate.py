@@ -1,5 +1,8 @@
 import unittest, copy, math
+from pathlib import Path
+
 import evaluate as e
+import showcase
 
 
 class Metrics(unittest.TestCase):
@@ -68,3 +71,49 @@ class Metrics(unittest.TestCase):
                 [w["risk_score"] for w in group],
                 sorted([w["risk_score"] for w in group], reverse=True),
             )
+
+    def test_reordered_records(self):
+        # JSON objects can arrive in different orders, even within one week.
+        changed = copy.deepcopy(self.rows)
+        for i, row in enumerate(changed):
+            names = sorted(row["arms"], reverse=bool(i % 2))
+            row["arms"] = {key: row["arms"][key] for key in names}
+        result = e.score(changed)
+        for w in result["weekly"]:
+            records = [r["arms"][w["arm"]] for r in changed
+                       if e.week(r["day"]) == w["week"]]
+            self.assertAlmostEqual(w["fees"], sum(a["fee"] for a in records))
+        self.assertEqual(result, e.score(self.rows))
+        self.assertEqual(e.markdown(changed, "Demo"), e.markdown(self.rows, "Demo"))
+        del changed[1]["arms"]["online"]
+        with self.assertRaises(ValueError):
+            e.score(changed)
+
+    def test_forecast_example(self):
+        result = e.score(self.rows)
+        call = next(f for f in result["forecasts"] if f["decision"] == "2026-02-20")
+        self.assertEqual((call["entry"], call["resolution"]), ("2026-02-23", "2026-02-24"))
+        self.assertAlmostEqual(call["probability_up"], 8 / 14)
+        self.assertAlmostEqual(call["error"], (8 / 14) ** 2)
+        day = next(d for d in result["daily"]
+                   if d["day"] == call["resolution"] and d["arm"] == "online")
+        self.assertAlmostEqual(day["allocation"], (1 - 2/3) * (101 / 104 - 1))
+
+    def test_published_comparison(self):
+        root = Path(__file__).resolve().parent
+        self.assertEqual((root / "comparison.svg").read_text(), showcase.comparison())
+        readme = (root / "README.md").read_text()
+        cases = list(showcase.cost_rows())
+        self.assertEqual([bp for bp, *_ in cases], [0, 10, 25])
+        for bp, a, b, gap in cases:
+            reference = e.simulate(e.BARS, bp)[-1]
+            self.assertEqual(reference["paid"], 1100)
+            self.assertEqual(a, reference["arms"]["online"])
+            self.assertEqual(b, reference["arms"]["fixed"])
+            self.assertAlmostEqual(gap, a["gain"] - b["gain"])
+            self.assertLess(gap, 0)
+            for account in (a, b):
+                self.assertAlmostEqual(account["cost"], account["turnover"] * bp / 10000)
+            row = (f"| {bp} bp | ${a['nav']:,.2f} | ${a['cost']:.2f} "
+                   f"| ${b['nav']:,.2f} | ${b['cost']:.2f} | −${abs(gap):.2f} |")
+            self.assertIn(row, readme.splitlines())
