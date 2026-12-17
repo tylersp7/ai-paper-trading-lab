@@ -1,0 +1,42 @@
+<svg aria-labelledby="title desc" xmlns="http://www.w3.org/2000/svg" width="1080" height="680" viewBox="0 0 1080 680" role="img">
+  <title id="title">Online learner versus fixed allocation</title>
+  <desc id="desc">Fictional cumulative returns, followed by the learner's dollar gap against the fixed allocation at three trading cost levels.</desc>
+  <rect width="1080" height="680" fill="#f7f9f9" rx="20" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="bold" text-anchor="start" x="44" y="44" fill="#006f68">PAPER LAB    /    FICTIONAL REPLAY</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="37" font-weight="bold" text-anchor="start" x="44" y="92" fill="#102d44">How the two rules diverged</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="20" font-weight="normal" text-anchor="start" x="44" y="127" fill="#475d71">Cumulative return after costs  ·  10 basis points per trade dollar</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="bold" text-anchor="end" x="1032" y="44" fill="#475d71">30 SESSIONS</text>
+  <polyline points="108.00,167.00 842.00,167.00" stroke="#d4dfe5" stroke-width="1" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="end" x="88" y="173.0" fill="#475d71">10%</text>
+  <polyline points="108.00,230.00 842.00,230.00" stroke="#d4dfe5" stroke-width="1" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="end" x="88" y="236.0" fill="#475d71">5%</text>
+  <polyline points="108.00,293.00 842.00,293.00" stroke="#98acba" stroke-width="1" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="end" x="88" y="299.0" fill="#475d71">0%</text>
+  <polyline points="108.00,356.00 842.00,356.00" stroke="#d4dfe5" stroke-width="1" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="end" x="88" y="362.0" fill="#475d71">-5%</text>
+  <polyline points="108.00,419.00 842.00,419.00" stroke="#d4dfe5" stroke-width="1" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="end" x="88" y="425.0" fill="#475d71">-10%</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="middle" x="108.0" y="478" fill="#475d71">02/05</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="middle" x="285.1724137931035" y="478" fill="#475d71">02/16</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="middle" x="462.3448275862069" y="478" fill="#475d71">02/25</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="middle" x="639.5172413793103" y="478" fill="#475d71">03/06</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="middle" x="842.0" y="478" fill="#475d71">03/18</text>
+  <polyline points="108.00,293.84 133.31,260.27 158.62,251.99 183.93,268.52 209.24,326.73 234.55,301.19 259.86,292.77 285.17,267.57 310.48,292.54 335.79,317.76 361.10,334.74 386.41,300.55 411.72,258.40 437.03,283.30 462.34,233.04 487.66,208.37 512.97,265.44 538.28,265.44 563.59,298.78 588.90,366.37 614.21,383.76 639.52,331.23 664.83,305.52 690.14,288.55 715.45,288.55 740.76,280.12 766.07,238.13 791.38,180.26 816.69,245.07 842.00,269.99" stroke="#006f68" stroke-width="4" stroke-linejoin="round" stroke-dasharray="none" fill="none" />
+  <circle cx="842.0" cy="269.9941011008703" r="6" fill="#006f68" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="19" font-weight="bold" text-anchor="start" x="868" y="264.9941011008703" fill="#006f68">Fixed ⅔</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="25" font-weight="bold" text-anchor="start" x="868" y="293.9941011008703" fill="#006f68">+1.83%</text>
+  <polyline points="108.00,293.84 133.31,260.27 158.62,251.99 183.93,268.52 209.24,326.73 234.55,301.19 259.86,292.77 285.17,267.57 310.48,292.54 335.79,317.76 361.10,334.74 386.41,300.55 411.72,258.80 437.03,296.55 462.34,246.81 487.66,222.40 512.97,278.87 538.28,278.87 563.59,312.28 588.90,412.54 614.21,437.98 639.52,387.88 664.83,363.36 690.14,347.59 715.45,347.59 740.76,343.57 766.07,324.01 791.38,269.92 816.69,330.50 842.00,353.79" stroke="#ae4519" stroke-width="4" stroke-linejoin="round" stroke-dasharray="10 5" fill="none" />
+  <circle cx="842.0" cy="353.7920860298262" r="6" fill="#ae4519" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="19" font-weight="bold" text-anchor="start" x="868" y="348.7920860298262" fill="#ae4519">Learner</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="25" font-weight="bold" text-anchor="start" x="868" y="377.7920860298262" fill="#ae4519">-4.82%</text>
+  <rect x="22" y="505" width="1036" height="153" rx="14" fill="#102d44" />
+  <text font-family="DejaVu Sans, sans-serif" font-size="23" font-weight="bold" text-anchor="start" x="48" y="545" fill="#ffffff">Learner minus fixed</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="start" x="48" y="581" fill="#c9dce8">Ending value gap as fees vary</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="normal" text-anchor="start" x="48" y="613" fill="#c9dce8">Same prices and deposits</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="20" font-weight="bold" text-anchor="middle" x="470" y="558" fill="#c9dce8">0 bp</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="35" font-weight="bold" text-anchor="middle" x="470" y="611" fill="#ffffff">−$64.73</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="20" font-weight="bold" text-anchor="middle" x="690" y="558" fill="#c9dce8">10 bp</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="35" font-weight="bold" text-anchor="middle" x="690" y="611" fill="#ffffff">−$66.51</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="20" font-weight="bold" text-anchor="middle" x="910" y="558" fill="#c9dce8">25 bp</text>
+  <text font-family="DejaVu Sans, sans-serif" font-size="35" font-weight="bold" text-anchor="middle" x="910" y="611" fill="#ffffff">−$69.16</text>
+</svg>

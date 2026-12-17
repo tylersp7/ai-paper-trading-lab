@@ -212,9 +212,9 @@ def score(rows):
         prev = rows[i - 1] if i else None
         market = r["close"] / prev["close"] - 1 if prev else 0
         day = r["day"]
-        groups.setdefault(week(day), []).append(i)
         results = {}
-        for n, a in r["arms"].items():
+        for n in NAMES:
+            a = r["arms"][n]
             p = prev["arms"][n] if prev else {}
             opening = p.get("nav", 1000)
             gain = a["nav"] - opening - r["deposit"]
@@ -268,6 +268,7 @@ def score(rows):
             )
             check(abs(gap + fees - d["vs_fixed"]) < 1e-9, "attribution")
             daily.append(d)
+        groups.setdefault(week(day), []).append(results)
         prob = r["prob"]
         if prob is not None:
             j = i + 2
@@ -308,10 +309,10 @@ def score(rows):
                 else None,
             )
         )
-    for monday, inds in groups.items():
+    for monday, days in groups.items():
         group = []
         for n in NAMES:
-            seq = [daily[i * len(NAMES) + NAMES.index(n)] for i in inds]
+            seq = [day[n] for day in days]
             idx = peak = 1.0
             worst = 0.0
             for d in seq:
@@ -372,7 +373,8 @@ def markdown(rows, label):
         "Rule | Value | Gain | Day | Cumulative | Max fall | Costs | Traded days | Invested | vs passive | vs fixed",
         "---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:",
     ]
-    for n, a in r["arms"].items():
+    for n in NAMES:
+        a = r["arms"][n]
         d = [x for x in z["daily"] if x["arm"] == n]
         top.append(
             f"{n} | ${a['nav']:,.2f} | ${a['gain']:,.2f} | {d[-1]['net']:.2%} | {a['twr']:.2%} | {a['maxdd']:.2%} | ${a['cost']:.2f} | {sum(x['trade'] for x in d)} | {a['exposure']:.1%} | ${a['nav'] - r['arms']['passive']['nav']:+.2f} | ${a['nav'] - r['arms']['fixed']['nav']:+.2f}"
