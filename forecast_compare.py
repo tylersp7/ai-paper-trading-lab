@@ -5,6 +5,8 @@ import math
 import sys
 from collections import Counter
 from datetime import date, datetime, timedelta
+from decimal import Decimal
+from fractions import Fraction
 from statistics import mean
 
 
@@ -18,12 +20,15 @@ def label(value):
 
 
 def number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    return type(value) in (int, float, Decimal) and math.isfinite(value)
 
 
 def probability(value):
     require(number(value) and 0 <= value <= 1, "invalid probability")
-    return value
+    # Decide bin and direction before rounding to a display float.
+    decimal = Decimal(str(value))
+    require(abs(decimal.as_tuple().exponent) <= 350, "unsupported probability precision")
+    return Fraction(decimal)
 
 
 def stamp(value):
@@ -81,14 +86,14 @@ def parse_row(row, agents, dated):
 def metrics(pairs):
     """All benchmark deltas use exactly the rows scored for this forecaster."""
     def average(xs):
-        return mean(xs) if pairs else None
+        return float(mean(xs)) if pairs else None
 
     loss = average((p-y)**2 for p, y, _ in pairs)
     bins = []
     for i in range(5):
         group = [(p, y) for p, y, _ in pairs if min(int(p*5), 4) == i]
         if group:
-            bins.append(dict(lower=i/5, n=len(group), predicted=mean(p for p, _ in group),
+            bins.append(dict(lower=i/5, n=len(group), predicted=float(mean(p for p, _ in group)),
                              observed=mean(y for _, y in group)))
     return dict(scored=len(pairs), brier=loss, calibration=bins,
                 vs_coin=loss-.25 if pairs else None,
@@ -141,9 +146,9 @@ def compare(data):
         while future and future[0][0] <= issued:
             rises += heapq.heappop(future)[1]
             resolved_count += 1
-        prior = (rises+1)/(resolved_count+2)
-        detail.update(status=r.get("status", "resolved"), prior=prior, prior_n=resolved_count,
-                      spread=max(values)-min(values) if len(values) >= 2 else None)
+        prior = Fraction(rises+1, resolved_count+2)
+        detail.update(status=r.get("status", "resolved"), prior=float(prior), prior_n=resolved_count,
+                      spread=float(max(values)-min(values)) if len(values) >= 2 else None)
         answers = r["answers"]
         for a in agents:
             if a not in answers:
@@ -156,12 +161,12 @@ def compare(data):
         heapq.heappush(future, (resolved, y))
         for a, p in answers.items():
             if p is not None:
-                scored[a].append((p, y, prior))
+                scored[a].append((probability(p), y, prior))
         if len(values) == len(agents):
             initial = mean(values)
             ensemble.append((initial, y, prior))
             if "revision" in r:
-                p = r["revision"]["p"]
+                p = probability(r["revision"]["p"])
                 revised.append((p, y, prior))
                 improvements.append((p-y)**2-(initial-y)**2)
 
@@ -170,7 +175,7 @@ def compare(data):
     return dict(mode=mode, series=symbol, horizon=h, expected=len(grid), rows=details,
                 status=dict(Counter(d["status"] for d in details)), agents=reports,
                 independent_mean=metrics(ensemble),
-                revision=dict(metrics(revised), vs_mean=mean(improvements) if improvements else None))
+                revision=dict(metrics(revised), vs_mean=float(mean(improvements)) if improvements else None))
 
 
 def unique(items):
@@ -180,7 +185,7 @@ def unique(items):
 
 if __name__ == "__main__":
     try:
-        report = compare(json.load(sys.stdin, object_pairs_hook=unique))
+        report = compare(json.load(sys.stdin, object_pairs_hook=unique, parse_float=Decimal))
         print(json.dumps(report, allow_nan=False, indent=2))
     except (ValueError, OverflowError, RecursionError) as exc:
         sys.exit(f"Invalid snapshot: {exc}")

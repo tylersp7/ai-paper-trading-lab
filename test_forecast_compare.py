@@ -137,3 +137,26 @@ class Comparison(unittest.TestCase):
         d["rows"][0]["revision"] = dict(at="2026-12-17T23:00:00Z",p=.7,evidence="filing")
         with self.assertRaises(ValueError):
             compare(d)
+
+    def test_decimal_boundaries(self):
+        for middle, expected in [(.57, (0,1,0)), (.5699999999999998, (0,0,1)),
+                                 (.5700000000000001, (1,0,0))]:
+            d = dated()
+            d['agents'].append('c')
+            row = d['rows'][0]
+            row['answers'] = {'a': .11, 'b': middle, 'c': .82}
+            row['revision'] = dict(p=.5, at="2026-12-17T23:00:00Z", evidence="filing")
+            report = compare(d)
+            summary = report['independent_mean']
+            self.assertEqual(tuple(summary[k] for k in ('hits','neutral','misses')), expected)
+            self.assertEqual(report['revision']['vs_mean'] == 0, middle == .57)
+        for x, lower in [(.7,.4), (.6999999999999998,.2), (.7000000000000001,.4)]:
+            d = dated()
+            d['rows'][0]['answers'] = {'a': .1, 'b': x}
+            self.assertEqual(compare(d)['independent_mean']['calibration'][0]['lower'], lower)
+
+    def test_cli_keeps_input_precision(self):
+        doc = json.dumps(dated()).replace('"a": 0.75', '"a": 0.500000000000000000001')
+        out = subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("forecast_compare.py"))],
+                             input=doc, text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(out.stdout)['agents']['a']['hits'], 1)
