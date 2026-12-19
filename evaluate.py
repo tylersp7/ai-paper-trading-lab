@@ -24,6 +24,20 @@ def valid(p):
     return type(p) in (int, float) and math.isfinite(p) and p > 0
 
 
+def learner_labels(prices):
+    """(j, went_up) for every earlier session j that matches today's 3-bar move.
+
+    A label for j is known at close j + 2, so j runs to len(prices) - 3.
+    """
+    sign = prices[-1] > prices[-4]
+    # As of index j, a decision fills at j+1 and first earns j+1 to j+2.
+    return [
+        (j, prices[j + 2] > prices[j + 1])
+        for j in range(max(3, len(prices) - 254), len(prices) - 2)
+        if (prices[j] > prices[j - 3]) == sign
+    ]
+
+
 def propose(prices, returns):
     base = 2 / 3
     trend = base if len(returns) < 5 or prices[-1] > prices[-6] else 1 / 3
@@ -33,13 +47,7 @@ def propose(prices, returns):
         vol = min(
             base, 0.12 / max(1e-8, statistics.pstdev(returns[-10:]) * math.sqrt(252))
         )
-        # As of index j, a decision fills at j+1 and first earns j+1 to j+2.
-        sign = prices[-1] > prices[-4]
-        labels = [
-            prices[j + 2] > prices[j + 1]
-            for j in range(max(3, len(prices) - 254), len(prices) - 2)
-            if (prices[j] > prices[j - 3]) == sign
-        ]
+        labels = [y for _, y in learner_labels(prices)]
         prob = (5 + sum(labels)) / (10 + len(labels))
     online = (
         base if prob is None or 0.45 <= prob <= 0.55 else (1 if prob > 0.55 else 1 / 3)
