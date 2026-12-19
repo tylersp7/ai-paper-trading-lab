@@ -75,13 +75,17 @@ Paper Lab is now a paper-only research program. It still has no brokerage connec
 - `hygiene.py` and `trials.jsonl`: a trial ledger that counts every rule and setting tried, three probes that must catch a broken copy (look-ahead, label leakage, omitted costs), a block-bootstrap interval, break-even cost, a Brier score split by confidence and a first-period-loss peak check. `python3 -B hygiene.py` prints them for the fixture.
 - `forward.py` and `forward_log.jsonl`: a forward forecast log you run by hand. Each forecast is stamped when logged, refused if its outcome date has arrived, and chained by hash so edits are detectable. Outcomes are appended later, never edited in.
 
+A forecast is made at the close of day D. The lab fills at the next close (D+1) and judges the move from D+1 to D+2, so the question is "will D+2 close above D+1 close?". That is why `--reference-date` is the next trading day and `resolve` needs the D+1 close as `--reference-close`. Leaving them out would compare D+2 with the decision-day close, which is a different question.
+
 ```sh
 python3 -B forward.py suggest --closes 100,104,105,103,96,99,100,103,100,97,95,99
 python3 -B forward.py predict --series "name of the series" --forecaster online \
-  --as-of 2026-12-21 --prior-close 100.0 --resolves-on 2026-12-22 --p-up 0.57
-python3 -B forward.py resolve --id 1 --close 101.0
+  --as-of 2026-12-21 --prior-close 99.0 --reference-date 2026-12-22 --resolves-on 2026-12-23 --p-up 0.57
+python3 -B forward.py resolve --id 1 --close 101.0 --reference-close 103.0
 python3 -B forward.py score
 python3 -B forward.py verify
 ```
 
-`score` says "too few" until 250 forecasts have resolved. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.
+The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock, so two overlapping runs get distinct ids.
+
+`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name), and says "too few" until 250 forecasts have resolved within one of them. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.

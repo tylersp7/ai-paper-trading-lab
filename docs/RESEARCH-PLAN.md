@@ -44,7 +44,7 @@ Recommended first fetch, if any: an index series from FRED or French. Avoid any 
 
 - **One series.** Tyler names one public series before row 1; it is recorded in the log's first note. No later change.
 - **One forecaster per frozen rule.** The online rule as committed at the head that adds this plan. Any change to a threshold, lookback or rule is a new trial in `trials.jsonl` and a new forecaster name, and its forward count restarts at zero.
-- **Minimum before any reading:** 250 resolved forward forecasts. Below that `forward.py score` says "too few" and nobody quotes the number.
+- **Minimum before any reading:** 250 resolved forward forecasts **for one series and one forecaster name**; counts never pool across series or rule versions. Below that `forward.py score` says "too few" and nobody quotes the number.
 - **Success of H1:** at 250 or more, the 95% block-bootstrap interval for (model Brier − 0.25) lies wholly below zero, and both halves of the log (first and second 125) have the same sign.
 - **Extend once:** if the interval includes zero at 250, continue to 500. If it still includes zero, stop the forecast line and record a negative result.
 - **Stop at once** if the interval lies wholly above zero (worse than a coin) at any n ≥ 250.

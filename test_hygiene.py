@@ -260,6 +260,42 @@ class TrialLedger(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.winner_claim("online", 0)
 
+    def ledger_with_extras(self, d):
+        path = Path(d) / "t.jsonl"
+        path.write_text((ROOT / "trials.jsonl").read_text())
+        h.record_trial(path, arm="online-v2", cost_bp=10, note="lower turnover", outcome="kept",
+                       metric="final_gain_usd", value=999.0)
+        h.record_trial(path, arm="online-v3", cost_bp=10, note="tried, dropped", outcome="abandoned")
+        return path
+
+    def test_report_counts_and_ranks_from_the_ledger_not_the_original_grid(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self.ledger_with_extras(d)
+            out = h.report(path)
+            n = len(h.fixture_trials())
+            self.assertIn(f"{n + 2} trials recorded", out)
+            self.assertIn(f"1 of {n + 2} trials", out)
+            self.assertNotIn(f"1 of {n} trials", out)
+            self.assertIn("online-v2", out)  # the appended winner, not the original grid's
+            self.assertIn("1 abandoned", out)
+
+    def test_abandoned_trials_cannot_win_and_still_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "t.jsonl"
+            h.record_trial(path, arm="a", cost_bp=0, note="", outcome="kept",
+                           metric="final_gain_usd", value=1.0)
+            h.record_trial(path, arm="b", cost_bp=0, note="", outcome="abandoned",
+                           metric="final_gain_usd", value=50.0)
+            out = h.report(path)
+            self.assertIn("1 of 2 trials", out)
+            self.assertIn("'a'", out)
+
+    def test_missing_ledger_means_no_winner_claim(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = h.report(Path(d) / "none.jsonl")
+            self.assertIn("No trials recorded", out)
+            self.assertNotIn("Best result", out)
+
     def test_report_lists_the_count(self):
         out = h.report()
         self.assertIn(f"{len(h.fixture_trials())} trials", out)

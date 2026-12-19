@@ -104,13 +104,28 @@ def seed_ledger(path=LEDGER):
             fh.write(json.dumps(row, sort_keys=True) + "\n")
 
 
-def winner_claim(arm, n_trials):
+def winner_claim(arm, n_trials, trial=None):
     if n_trials < 1:
         raise ValueError("a claim needs a trial count")
+    label = f"'{arm}'" + (f" (trial {trial})" if trial is not None else "")
     return (
-        f"Best result: '{arm}', 1 of {n_trials} trials, chosen after the fact on one "
+        f"Best result: {label}, 1 of {n_trials} trials, chosen after the fact on one "
         "invented path. This is not evidence of skill."
     )
+
+
+def ledger_summary(path=LEDGER):
+    """Count and rank from the ledger file itself, so appended trials are included.
+
+    Every row counts toward N, abandoned ones included. Only a kept or reported row
+    with a final_gain_usd value can be named best.
+    """
+    trials = read_trials(path)
+    ranked = [t for t in trials if t.get("metric") == "final_gain_usd"
+              and type(t.get("value")) in (int, float) and t.get("outcome") != "abandoned"]
+    best = max(ranked, key=lambda t: (t["value"], -t["trial"])) if ranked else None
+    return dict(n=len(trials), abandoned=sum(t.get("outcome") == "abandoned" for t in trials),
+                best=best)
 
 
 # ---- probes ----------------------------------------------------------------
@@ -302,9 +317,10 @@ def _ok(found):
     return "pass" if not found else f"FAIL ({len(found)})"
 
 
-def report():
+def report(ledger=LEDGER):
     z = e.score(e.fixture())
-    n = len(fixture_trials())
+    led = ledger_summary(ledger)
+    n = led["n"]
     iv = fixture_interval()
     b = brier_report(z["forecasts"])
     lines = [
@@ -314,9 +330,10 @@ def report():
         "",
         "## Trial ledger",
         "",
-        f"{n} trials recorded for this fixture ({len(e.NAMES)} rules x "
-        f"{len(COST_CASES)} cost cases); ledger file: trials.jsonl. {UNRECORDED}",
-        winner_claim(max(fixture_trials(), key=lambda t: t["value"])["arm"], n),
+        (f"{n} trials recorded ({led['abandoned']} abandoned) in {Path(ledger).name}; "
+         f"the original grid is {len(e.NAMES)} rules x {len(COST_CASES)} cost cases. "
+         f"{UNRECORDED}" if n else "No trials recorded: nothing here may be called a best result."),
+        winner_claim(led["best"]["arm"], n, led["best"]["trial"]) if led["best"] else "",
         "",
         "## Probes (each is also run on a broken copy that it must catch)",
         "",

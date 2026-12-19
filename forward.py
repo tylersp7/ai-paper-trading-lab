@@ -8,9 +8,11 @@ a person types each close from a public source, then runs one command.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
+import os
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -48,20 +50,23 @@ def read(path):
     return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
 
-def verify(path):
-    """List of problems. Empty means the chain and the clock order are intact."""
+def _problems(rows):
     problems = []
     prev = GENESIS
     forecasts = {}
     resolved = set()
-    for n, r in enumerate(read(path), 1):
+    for n, r in enumerate(rows, 1):
         if r.get("prev_hash") != prev:
             problems.append(f"line {n}: chain broken (line removed or reordered)")
         if r.get("hash") != _hash(r):
             problems.append(f"line {n}: content changed after it was written")
         prev = r.get("hash")
         if r.get("kind") == "forecast":
-            forecasts[r["id"]] = r
+            if r["id"] in forecasts:
+                problems.append(f"line {n}: duplicate id {r['id']}")
+            elif r["id"] != len(forecasts) + 1:
+                problems.append(f"line {n}: id {r['id']} out of sequence")
+            forecasts.setdefault(r["id"], r)
             if r["logged_at"][:10] >= r["resolves_on"]:
                 problems.append(f"line {n}: logged on or after its resolution date")
         elif r.get("kind") == "resolution":
@@ -78,16 +83,34 @@ def verify(path):
     return problems
 
 
-def _append(path, record):
-    bad = verify(path)
-    if bad:
-        raise ValueError("log fails verification, nothing written: " + "; ".join(bad))
-    rows = read(path)
-    record["prev_hash"] = rows[-1]["hash"] if rows else GENESIS
-    record["hash"] = _hash(record)
-    with open(path, "a") as fh:
-        fh.write(json.dumps(record, sort_keys=True) + "\n")
-    return record
+def verify(path):
+    """List of problems. Empty means the chain and the clock order are intact."""
+    return _problems(read(path))
+
+
+def _append(path, build):
+    """Read, verify, build and write one record while holding an exclusive file lock.
+
+    `build(rows)` returns the record (or raises ValueError). Holding the lock across
+    the whole read-to-write span is what keeps ids unique when two runs overlap.
+    """
+    with open(path, "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            rows = read(path)
+            bad = _problems(rows)
+            if bad:
+                raise ValueError("log fails verification, nothing written: " + "; ".join(bad))
+            record = build(rows)
+            record["prev_hash"] = rows[-1]["hash"] if rows else GENESIS
+            record["hash"] = _hash(record)
+            fh.seek(0, 2)
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+            return record
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def _stamp(now):
@@ -113,57 +136,76 @@ def predict(path, series, prior_close, as_of, resolves_on, p_up, forecaster,
         raise ValueError("resolves_on must be after today: the outcome may not be known yet")
     if not d_as <= d_ref < d_res:
         raise ValueError("need as_of <= reference_date < resolves_on")
-    rows = read(path)
-    key = (series, as_of, d_ref.isoformat(), resolves_on, forecaster)
-    for r in rows:
-        if r["kind"] == "forecast" and (r["series"], r["as_of"], r["reference_date"],
-                                        r["resolves_on"], r["forecaster"]) == key:
-            raise ValueError("first forecast for this question already logged; revisions are refused")
-    ident = 1 + sum(r["kind"] == "forecast" for r in rows)
-    return _append(path, dict(
-        kind="forecast", id=ident, logged_at=now.strftime(STAMP), series=series.strip(),
-        forecaster=forecaster.strip(), as_of=as_of, prior_close=prior_close,
-        reference_date=d_ref.isoformat(), resolves_on=resolves_on, p_up=p_up,
-        baseline_p=0.5, demo=bool(demo), note=note,
-        question=f"Will the close on {resolves_on} be above the close on {d_ref.isoformat()}?",
-    ))
+    key = (series.strip(), as_of, d_ref.isoformat(), resolves_on, forecaster.strip())
+
+    def build(rows):
+        for r in rows:
+            if r["kind"] == "forecast" and (r["series"], r["as_of"], r["reference_date"],
+                                            r["resolves_on"], r["forecaster"]) == key:
+                raise ValueError(
+                    "first forecast for this question already logged; revisions are refused")
+        return dict(
+            kind="forecast", id=1 + sum(r["kind"] == "forecast" for r in rows),
+            logged_at=now.strftime(STAMP), series=series.strip(),
+            forecaster=forecaster.strip(), as_of=as_of, prior_close=prior_close,
+            reference_date=d_ref.isoformat(), resolves_on=resolves_on, p_up=p_up,
+            baseline_p=0.5, demo=bool(demo), note=note,
+            question=f"Will the close on {resolves_on} be above the close on "
+                     f"{d_ref.isoformat()}?",
+        )
+
+    return _append(path, build)
 
 
 def resolve(path, forecast_id, close, now=None, reference_close=None):
     """Append the outcome. The forecast row itself is never touched."""
     now = _stamp(now)
-    rows = read(path)
-    f = next((r for r in rows if r["kind"] == "forecast" and r["id"] == forecast_id), None)
-    if f is None:
-        raise ValueError("no such forecast")
-    if any(r["kind"] == "resolution" and r["forecast"] == forecast_id for r in rows):
-        raise ValueError("already resolved")
     if not _num(close) or close <= 0:
         raise ValueError("close must be a positive number")
-    if now.date().isoformat() < f["resolves_on"]:
-        raise ValueError("too early: the resolution date has not arrived")
-    if f["reference_date"] == f["as_of"]:
-        reference_close = f["prior_close"]
-    if not _num(reference_close) or reference_close <= 0:
-        raise ValueError("reference_close is required for this forecast")
-    return _append(path, dict(
-        kind="resolution", forecast=forecast_id, close=close, reference_close=reference_close,
-        outcome=int(close > reference_close), resolved_at=now.strftime(STAMP),
-    ))
+
+    def build(rows):
+        f = next((r for r in rows if r["kind"] == "forecast" and r["id"] == forecast_id), None)
+        if f is None:
+            raise ValueError("no such forecast")
+        if any(r["kind"] == "resolution" and r["forecast"] == forecast_id for r in rows):
+            raise ValueError("already resolved")
+        if now.date().isoformat() < f["resolves_on"]:
+            raise ValueError("too early: the resolution date has not arrived")
+        ref = reference_close
+        if f["reference_date"] == f["as_of"]:
+            if ref is not None and ref != f["prior_close"]:
+                raise ValueError("this forecast compares with its own as-of close; "
+                                 "do not give a different reference_close")
+            ref = f["prior_close"]
+        if not _num(ref) or ref <= 0:
+            raise ValueError("reference_close is required: the close on "
+                             f"{f['reference_date']}")
+        return dict(kind="resolution", forecast=forecast_id, close=close, reference_close=ref,
+                    outcome=int(close > ref), resolved_at=now.strftime(STAMP))
+
+    return _append(path, build)
 
 
-def score(path, include_demo=False, forecaster=None):
+def _checked_rows(path):
     rows = read(path)
+    bad = _problems(rows)
+    if bad:
+        raise ValueError("log fails verification, refusing to score: " + "; ".join(bad))
+    return rows
+
+
+def _score_rows(rows, series, forecaster, include_demo):
     done = {r["forecast"]: r for r in rows if r["kind"] == "resolution"}
     mine = [r for r in rows if r["kind"] == "forecast"
             and (include_demo or not r["demo"])
-            and (forecaster is None or r["forecaster"] == forecaster)]
+            and r["series"] == series and r["forecaster"] == forecaster]
     closed = [dict(probability_up=r["p_up"], outcome=done[r["id"]]["outcome"],
                    confidence=max(r["p_up"], 1 - r["p_up"]))
               for r in mine if r["id"] in done]
     b = h.brier_report(closed)
     diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in closed]
-    out = dict(resolved=len(closed), unresolved=len(mine) - len(closed), brier=b["brier"],
+    out = dict(series=series, forecaster=forecaster, resolved=len(closed),
+               unresolved=len(mine) - len(closed), brier=b["brier"],
                baseline_brier=0.25 if closed else None, skill=b["skill"], report=b,
                needed=MIN_RESOLVED, enough=len(closed) >= MIN_RESOLVED,
                interval=h.block_bootstrap_ci(diffs, 5, seed=1) if len(diffs) >= 10 else None)
@@ -174,8 +216,33 @@ def score(path, include_demo=False, forecaster=None):
                           "to read anything into the score")
     else:
         out["verdict"] = ("enough forecasts to compare the interval with zero, as pre-registered; "
-                          "a result is evidence about this forecaster only, never advice")
+                          "a result is evidence about this series and forecaster only, "
+                          "never advice")
     return out
+
+
+def _groups(rows, include_demo):
+    return sorted({(r["series"], r["forecaster"]) for r in rows if r["kind"] == "forecast"
+                   and (include_demo or not r["demo"])})
+
+
+def score_all(path, include_demo=False):
+    """One result per (series, forecaster). The 250 gate is counted inside each."""
+    rows = _checked_rows(path)
+    return {k: _score_rows(rows, k[0], k[1], include_demo) for k in _groups(rows, include_demo)}
+
+
+def score(path, include_demo=False, series=None, forecaster=None):
+    """Score one series and forecaster. Pooling several into one count is refused."""
+    rows = _checked_rows(path)
+    keys = [k for k in _groups(rows, include_demo)
+            if (series is None or k[0] == series) and (forecaster is None or k[1] == forecaster)]
+    if len(keys) > 1:
+        raise ValueError("several series/forecasters in this log; name one with series= and "
+                         "forecaster= (or use score_all): " + "; ".join(map(str, keys)))
+    if not keys:
+        return _score_rows(rows, series, forecaster, include_demo)
+    return _score_rows(rows, keys[0][0], keys[0][1], include_demo)
 
 
 def suggest(closes):
@@ -186,7 +253,7 @@ def suggest(closes):
     return e.propose(list(closes), returns)[2]
 
 
-def _cli(argv):
+def _cli(argv, now=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--log", default=str(LOG))
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -203,19 +270,25 @@ def _cli(argv):
     r.add_argument("--id", type=int, required=True)
     r.add_argument("--close", type=float, required=True)
     r.add_argument("--reference-close", type=float)
-    sub.add_parser("score")
+    sc = sub.add_parser("score")
+    sc.add_argument("--series")
+    sc.add_argument("--forecaster")
     sub.add_parser("verify")
     s = sub.add_parser("suggest")
     s.add_argument("--closes", required=True, help="comma-separated closes, oldest first")
     a = ap.parse_args(argv)
     if a.cmd == "predict":
         out = predict(a.log, a.series, a.prior_close, a.as_of, a.resolves_on, a.p_up,
-                      a.forecaster, reference_date=a.reference_date, note=a.note)
+                      a.forecaster, now=now, reference_date=a.reference_date, note=a.note)
     elif a.cmd == "resolve":
-        out = resolve(a.log, a.id, a.close, reference_close=a.reference_close)
+        out = resolve(a.log, a.id, a.close, now=now, reference_close=a.reference_close)
     elif a.cmd == "score":
-        out = score(a.log)
-        out.pop("report")
+        if a.series or a.forecaster:
+            out = [score(a.log, series=a.series, forecaster=a.forecaster)]
+        else:
+            out = list(score_all(a.log).values()) or [score(a.log)]
+        for z in out:
+            z.pop("report")
     elif a.cmd == "verify":
         out = verify(a.log) or "ok: chain and clock order intact"
     else:

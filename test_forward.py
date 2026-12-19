@@ -1,8 +1,14 @@
 """Red-first tests for the hand-run forward forecast log (forward.py)."""
 
+import contextlib
+import io
 import json
+import shlex
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -133,11 +139,89 @@ class Chain(LogCase):
         with self.assertRaises(ValueError):
             self.predict(resolves="2026-12-23")
 
-    def test_resolution_before_forecast_time_is_detected(self):
+    def forge(self, records):
+        """Write records with a valid hash chain, as a careful editor of the file would."""
+        prev, lines = f.GENESIS, []
+        for r in records:
+            r = dict(r, prev_hash=prev)
+            r["hash"] = f._hash(r)
+            prev = r["hash"]
+            lines.append(json.dumps(r, sort_keys=True))
+        self.path.write_text("\n".join(lines) + "\n")
+
+    def forecast_row(self, **kw):
+        row = dict(kind="forecast", id=1, logged_at="2026-12-21T12:00:00Z", series="s",
+                   forecaster="online", as_of="2026-12-21", prior_close=100.0,
+                   reference_date="2026-12-21", resolves_on="2026-12-23", p_up=0.6,
+                   baseline_p=0.5, demo=False, note="", question="q")
+        row.update(kw)
+        return row
+
+    def resolution_row(self, **kw):
+        row = dict(kind="resolution", forecast=1, close=101.0, reference_close=100.0,
+                   outcome=1, resolved_at="2026-12-23T22:00:00Z")
+        row.update(kw)
+        return row
+
+    def test_a_correctly_chained_but_early_resolution_is_flagged(self):
+        self.forge([self.forecast_row(), self.resolution_row()])
+        self.assertEqual(f.verify(self.path), [])
+        self.forge([self.forecast_row(), self.resolution_row(resolved_at="2026-12-22T22:00:00Z")])
+        self.assertTrue(any("before it was allowed" in p for p in f.verify(self.path)))
+
+    def test_a_resolution_stamped_before_its_forecast_is_flagged(self):
+        self.forge([self.forecast_row(logged_at="2026-12-21T12:00:00Z"),
+                    self.resolution_row(resolved_at="2026-12-21T09:00:00Z")])
+        self.assertTrue(any("before it was allowed" in p for p in f.verify(self.path)))
+
+    def test_a_forecast_logged_on_its_resolution_date_is_flagged(self):
+        self.forge([self.forecast_row(logged_at="2026-12-23T08:00:00Z")])
+        self.assertTrue(any("on or after" in p for p in f.verify(self.path)))
+
+    def test_duplicate_ids_are_flagged_not_replaced(self):
+        self.forge([self.forecast_row(), self.forecast_row(as_of="2026-12-22",
+                    reference_date="2026-12-22", logged_at="2026-12-22T12:00:00Z")])
+        self.assertTrue(any("duplicate id" in p for p in f.verify(self.path)))
+
+    def test_ids_must_run_in_sequence(self):
+        self.forge([self.forecast_row(id=2)])
+        self.assertTrue(any("sequence" in p for p in f.verify(self.path)))
+
+
+class Concurrent(LogCase):
+    def test_overlapping_predictions_get_unique_ids_and_a_valid_chain(self):
+        real_read = f.read
+
+        def slow_read(path):
+            rows = real_read(path)
+            time.sleep(0.03)  # widens the read-then-append window
+            return rows
+
+        errors = []
+
+        def work(day):
+            try:
+                self.predict(resolves="2026-12-%02d" % day)
+            except Exception as err:  # noqa: BLE001 - report every failure
+                errors.append(err)
+
+        with mock.patch.object(f, "read", slow_read):
+            threads = [threading.Thread(target=work, args=(d,)) for d in range(22, 30)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+        self.assertEqual(errors, [])
+        rows = real_read(self.path)
+        self.assertEqual([r["id"] for r in rows], list(range(1, 9)))
+        self.assertEqual(f.verify(self.path), [])
+
+    def test_a_failed_append_leaves_the_log_unchanged(self):
         self.predict()
-        f.resolve(self.path, 1, 101.0, at("2026-12-22", 22))
-        rows = f.read(self.path)
-        self.assertLess(rows[0]["logged_at"], rows[1]["resolved_at"])
+        before = self.path.read_text()
+        with self.assertRaises(ValueError):
+            self.predict()  # duplicate question
+        self.assertEqual(self.path.read_text(), before)
 
 
 class Score(LogCase):
@@ -155,6 +239,40 @@ class Score(LogCase):
         self.assertFalse(z["enough"])
         self.assertIn("too few", z["verdict"])
 
+    def test_two_forecasters_do_not_pool_toward_the_gate(self):
+        with mock.patch.object(f, "MIN_RESOLVED", 4):
+            for who in ("online", "constant"):
+                for d in (22, 23):
+                    self.predict(forecaster=who, resolves="2026-12-%d" % d)
+            for fid in range(1, 5):
+                day = "2026-12-22" if fid in (1, 3) else "2026-12-23"
+                f.resolve(self.path, fid, 101.0, at(day, 22))
+            for who in ("online", "constant"):
+                z = f.score(self.path, forecaster=who)
+                self.assertEqual(z["resolved"], 2)
+                self.assertFalse(z["enough"], "125 + 125 must not read as 250")
+            with self.assertRaises(ValueError):
+                f.score(self.path)  # pooled across forecasters: refused
+            groups = f.score_all(self.path)
+            self.assertEqual(sorted(k[1] for k in groups), ["constant", "online"])
+
+    def test_two_series_do_not_pool_either(self):
+        self.predict(series="A")
+        self.predict(series="B")
+        with self.assertRaises(ValueError):
+            f.score(self.path)
+        self.assertEqual(f.score(self.path, series="A", forecaster="online")["unresolved"], 1)
+
+    def test_score_refuses_a_log_that_fails_verification(self):
+        self.predict(p=0.6)
+        f.resolve(self.path, 1, 101.0, at("2026-12-22", 22))
+        self.path.write_text(self.path.read_text().replace("0.6", "0.9"))
+        with self.assertRaises(ValueError) as cm:
+            f.score(self.path)
+        self.assertIn("verification", str(cm.exception))
+        with self.assertRaises(ValueError):
+            f.score_all(self.path)
+
     def test_empty_log_is_unknown_not_zero(self):
         z = f.score(self.path)
         self.assertEqual(z["resolved"], 0)
@@ -167,6 +285,37 @@ class Score(LogCase):
     def test_committed_log_holds_no_demo_rows(self):
         for row in f.read(ROOT / "forward_log.jsonl"):
             self.assertNotEqual(row.get("series"), "fixture demo")
+
+
+class ReadmeWorkflow(unittest.TestCase):
+    """Run the commands in README.md exactly as written, with an injected clock."""
+
+    def commands(self):
+        text = (ROOT / "README.md").read_text()
+        block = text.split("```sh")[-1].split("```")[0].replace("\\\n", " ")
+        return [shlex.split(line)[3:] for line in block.splitlines()
+                if line.startswith("python3 -B forward.py")]
+
+    def test_documented_run_compares_with_the_next_close_not_the_decision_close(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            clocks = {"predict": at("2026-12-21", 22), "resolve": at("2026-12-23", 22)}
+            ran = []
+            for argv in self.commands():
+                if argv[0] in ("suggest", "score", "verify") or argv[0] in clocks:
+                    ran.append(argv[0])
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        f._cli(["--log", log] + argv, now=clocks.get(argv[0]))
+            self.assertEqual(ran, ["suggest", "predict", "resolve", "score", "verify"])
+            rows = f.read(log)
+            forecast, res = rows
+            self.assertEqual(forecast["as_of"], "2026-12-21")
+            self.assertEqual(forecast["reference_date"], "2026-12-22")
+            self.assertEqual(forecast["resolves_on"], "2026-12-23")
+            # Lab semantics: decide at close d, enter at d+1, resolve at d+2 against d+1.
+            self.assertNotEqual(res["reference_close"], forecast["prior_close"])
+            self.assertEqual(res["outcome"], int(res["close"] > res["reference_close"]))
+            self.assertEqual(f.verify(log), [])
 
 
 class FixtureRun(LogCase):
