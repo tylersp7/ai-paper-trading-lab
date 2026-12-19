@@ -14,9 +14,10 @@ Python 3.9 or later, standard library only. Run these commands from the reposito
 python3 -B -m unittest discover -s .
 python3 -B evaluate.py
 python3 -B showcase.py > replay.svg
+python3 -B hygiene.py
 ```
 
-The second command prints a Markdown report for all eight rules. The third renders the chart to a new file. The tests check the published figure and cost table against the code.
+The second command prints a Markdown report for all eight rules. The third renders the chart to a new file. The fourth prints the research hygiene report. The tests check the published figure and cost table against the code.
 
 ## Where the gap came from
 
@@ -64,3 +65,27 @@ For individual records, import `evaluate` and call `evaluate.score(evaluate.fixt
 Freeze a lower-turnover rule before generating a fresh price path. Compare it to both the learner and the fixed rule at equal contributions. Track turnover, exposure, net return and drawdown together. Keep losing paths in the report.
 
 This example skips weekends and does not represent an exchange calendar. It allows fractional positions, assumes fills at the next close and pays no interest on cash. It omits dividends, taxes, slippage and broker constraints. A flat session counts as no increase. The final two predictions have no completed outcome in this window.
+
+## Research program
+
+Paper Lab is now a paper-only research program. It still has no brokerage connection, account, order interface, paid data or timer, and it gives no investment advice. The invented 30-bar path remains a method test bench: it holds no evidence about any real market.
+
+- [docs/RESEARCH-PLAN.md](docs/RESEARCH-PLAN.md): the question, hypotheses, phases, free data options and the success and stop criteria, fixed before any forward row.
+- [docs/PERSONAL-USE.md](docs/PERSONAL-USE.md): what evidence would be needed before anyone could rely on the lab, and the risks. It makes no recommendation to trade.
+- `hygiene.py` and `trials.jsonl`: a trial ledger that counts every rule and setting tried, three probes that must catch a broken copy (look-ahead, label leakage, omitted costs), a block-bootstrap interval, break-even cost, a Brier score split by confidence and a first-period-loss peak check. `python3 -B hygiene.py` prints them for the fixture.
+- `forward.py` and `forward_log.jsonl`: a forward forecast log you run by hand. Each forecast is stamped when logged, refused if its outcome date has arrived, and chained by hash so edits are detectable. Outcomes are appended later, never edited in.
+
+A forecast is made at the close of day D. The lab fills at the next close (D+1) and judges the move from D+1 to D+2, so the question is "will D+2 close above D+1 close?". That is why `--reference-date` is the next trading day and `resolve` needs the D+1 close as `--reference-close`. Leaving them out would compare D+2 with the decision-day close, which is a different question.
+
+```sh
+python3 -B forward.py suggest --closes 100,104,105,103,96,99,100,103,100,97,95,99
+python3 -B forward.py predict --series "name of the series" --forecaster online \
+  --as-of 2026-12-21 --prior-close 99.0 --reference-date 2026-12-22 --resolves-on 2026-12-23 --p-up 0.57
+python3 -B forward.py resolve --id 1 --close 101.0 --reference-close 103.0
+python3 -B forward.py score
+python3 -B forward.py verify
+```
+
+The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock (`fcntl`, so Unix only), and the clock is read inside it, so two overlapping runs get distinct ids and honest timestamps. A log whose last line has lost its newline is refused.
+
+`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.
