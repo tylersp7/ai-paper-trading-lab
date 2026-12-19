@@ -1,6 +1,7 @@
 """Red-first tests for the hand-run forward forecast log (forward.py)."""
 
 import contextlib
+import fcntl
 import io
 import json
 import shlex
@@ -51,7 +52,7 @@ class Predict(LogCase):
         for resolves in ("2026-12-21", "2026-12-20"):
             with self.assertRaises(ValueError):
                 self.predict(resolves=resolves)
-        self.assertFalse(self.path.exists())
+        self.assertEqual(f.read(self.path), [])
 
     def test_cannot_log_for_a_past_date(self):
         with self.assertRaises(ValueError):
@@ -70,10 +71,62 @@ class Predict(LogCase):
         self.predict(resolves="2026-12-23")  # another question is fine
         self.assertEqual(len(f.read(self.path)), 3)
 
+    def test_one_price_move_cannot_be_logged_twice_by_changing_as_of(self):
+        self.predict(as_of="2026-12-21", reference_date="2026-12-22", resolves="2026-12-23")
+        for as_of in ("2026-12-20", "2026-12-19"):
+            with self.assertRaises(ValueError):
+                self.predict(as_of=as_of, reference_date="2026-12-22", resolves="2026-12-23",
+                             p_up=0.7)
+        # a different forecaster, series, reference date or resolution date is a new question
+        self.predict(as_of="2026-12-21", reference_date="2026-12-22", resolves="2026-12-23",
+                     forecaster="constant")
+        self.predict(as_of="2026-12-21", reference_date="2026-12-22", resolves="2026-12-23",
+                     series="other")
+        self.predict(as_of="2026-12-21", reference_date="2026-12-21", resolves="2026-12-23")
+        self.predict(as_of="2026-12-21", reference_date="2026-12-22", resolves="2026-12-24")
+        self.assertEqual(len(f.read(self.path)), 5)
+
     def test_requires_a_forecaster_and_series(self):
         for field in ("forecaster", "series"):
             with self.assertRaises(ValueError):
                 self.predict(**{field: " "})
+
+
+class UnderTheLock(LogCase):
+    """The clock is read and the date rules are applied while the lock is held."""
+
+    def watch_clock(self):
+        held, real = [], f._stamp
+
+        def stamp(now):
+            if not self.path.exists():
+                held.append(False)
+            else:
+                with open(self.path) as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(other, fcntl.LOCK_UN)
+                        held.append(False)
+                    except BlockingIOError:
+                        held.append(True)
+            return real(now)
+
+        return held, mock.patch.object(f, "_stamp", stamp)
+
+    def test_predict_stamps_logged_at_under_the_lock(self):
+        held, patch = self.watch_clock()
+        with patch:
+            self.predict()
+        self.assertTrue(held)
+        self.assertTrue(all(held), "logged_at was read before the lock was taken")
+
+    def test_resolve_stamps_resolved_at_under_the_lock(self):
+        self.predict()
+        held, patch = self.watch_clock()
+        with patch:
+            f.resolve(self.path, 1, 101.0, at("2026-12-22", 22))
+        self.assertTrue(held)
+        self.assertTrue(all(held), "resolved_at was read before the lock was taken")
 
 
 class Resolve(LogCase):
@@ -182,6 +235,23 @@ class Chain(LogCase):
         self.forge([self.forecast_row(), self.forecast_row(as_of="2026-12-22",
                     reference_date="2026-12-22", logged_at="2026-12-22T12:00:00Z")])
         self.assertTrue(any("duplicate id" in p for p in f.verify(self.path)))
+
+    def test_verify_flags_a_repeated_question_in_a_forged_log(self):
+        self.forge([self.forecast_row(),
+                    self.forecast_row(id=2, as_of="2026-12-20", logged_at="2026-12-21T13:00:00Z")])
+        self.assertTrue(any("same question" in p for p in f.verify(self.path)))
+
+    def test_a_final_line_without_a_newline_is_rejected(self):
+        self.predict()
+        self.predict(resolves="2026-12-23")
+        text = self.path.read_text()
+        self.path.write_text(text.rstrip("\n"))
+        self.assertTrue(any("newline" in p for p in f.verify(self.path)))
+        with self.assertRaises(ValueError):
+            self.predict(resolves="2026-12-24")
+        with self.assertRaises(ValueError):
+            f.score(self.path)
+        self.assertEqual(self.path.read_text(), text.rstrip("\n"))  # nothing was joined on
 
     def test_ids_must_run_in_sequence(self):
         self.forge([self.forecast_row(id=2)])

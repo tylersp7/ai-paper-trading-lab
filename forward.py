@@ -5,6 +5,7 @@ an edit or a deleted middle line is detectable. A forecast is stamped with the
 clock when it is logged and is refused unless its outcome date is still ahead.
 Nothing here fetches data, reads an account, places an order or runs on a timer:
 a person types each close from a public source, then runs one command.
+Unix only: appends take an fcntl.flock lock, which Windows does not provide.
 """
 
 import argparse
@@ -50,11 +51,17 @@ def read(path):
     return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
 
+def _question(r):
+    """One price move, one forecaster: as_of is deliberately not part of the key."""
+    return (r["series"], r["forecaster"], r["reference_date"], r["resolves_on"])
+
+
 def _problems(rows):
     problems = []
     prev = GENESIS
     forecasts = {}
     resolved = set()
+    questions = set()
     for n, r in enumerate(rows, 1):
         if r.get("prev_hash") != prev:
             problems.append(f"line {n}: chain broken (line removed or reordered)")
@@ -67,6 +74,10 @@ def _problems(rows):
             elif r["id"] != len(forecasts) + 1:
                 problems.append(f"line {n}: id {r['id']} out of sequence")
             forecasts.setdefault(r["id"], r)
+            q = _question(r)
+            if q in questions:
+                problems.append(f"line {n}: same question already logged for this forecaster")
+            questions.add(q)
             if r["logged_at"][:10] >= r["resolves_on"]:
                 problems.append(f"line {n}: logged on or after its resolution date")
         elif r.get("kind") == "resolution":
@@ -83,9 +94,16 @@ def _problems(rows):
     return problems
 
 
+def _text_problems(text):
+    # A last record with no newline would be fused with the next append on one line.
+    return ["file does not end with a newline"] if text and not text.endswith("\n") else []
+
+
 def verify(path):
     """List of problems. Empty means the chain and the clock order are intact."""
-    return _problems(read(path))
+    path = Path(path)
+    text = path.read_text() if path.exists() else ""
+    return _text_problems(text) + _problems(read(path))
 
 
 def _append(path, build):
@@ -97,8 +115,10 @@ def _append(path, build):
     with open(path, "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
+            fh.seek(0)
+            bad = _text_problems(fh.read())
             rows = read(path)
-            bad = _problems(rows)
+            bad += _problems(rows)
             if bad:
                 raise ValueError("log fails verification, nothing written: " + "; ".join(bad))
             record = build(rows)
@@ -119,8 +139,11 @@ def _stamp(now):
 
 def predict(path, series, prior_close, as_of, resolves_on, p_up, forecaster,
             now=None, reference_date=None, demo=False, note=""):
-    """Log one forecast: P(close on resolves_on > close on reference_date)."""
-    now = _stamp(now)
+    """Log one forecast: P(close on resolves_on > close on reference_date).
+
+    `now` is for tests and replay. When it is None the clock is read inside the lock,
+    together with every date rule, so logged_at is the moment the line is written.
+    """
     for name, text in (("series", series), ("forecaster", forecaster)):
         if not isinstance(text, str) or not text.strip():
             raise ValueError(f"{name} is required")
@@ -130,23 +153,24 @@ def predict(path, series, prior_close, as_of, resolves_on, p_up, forecaster,
         raise ValueError("prior_close must be a positive number")
     d_as, d_res = _day(as_of, "as_of"), _day(resolves_on, "resolves_on")
     d_ref = _day(reference_date or as_of, "reference_date")
-    if d_as > now.date():
-        raise ValueError("as_of is in the future")
-    if d_res <= now.date():
-        raise ValueError("resolves_on must be after today: the outcome may not be known yet")
     if not d_as <= d_ref < d_res:
         raise ValueError("need as_of <= reference_date < resolves_on")
-    key = (series.strip(), as_of, d_ref.isoformat(), resolves_on, forecaster.strip())
+    key = (series.strip(), forecaster.strip(), d_ref.isoformat(), resolves_on)
 
     def build(rows):
+        stamped = _stamp(now)
+        if d_as > stamped.date():
+            raise ValueError("as_of is in the future")
+        if d_res <= stamped.date():
+            raise ValueError("resolves_on must be after today: the outcome may not be known yet")
         for r in rows:
-            if r["kind"] == "forecast" and (r["series"], r["as_of"], r["reference_date"],
-                                            r["resolves_on"], r["forecaster"]) == key:
-                raise ValueError(
-                    "first forecast for this question already logged; revisions are refused")
+            if r["kind"] == "forecast" and _question(r) == key:
+                raise ValueError("first forecast for this question already logged "
+                                 "(same series, forecaster, reference date and resolution "
+                                 "date); revisions are refused")
         return dict(
             kind="forecast", id=1 + sum(r["kind"] == "forecast" for r in rows),
-            logged_at=now.strftime(STAMP), series=series.strip(),
+            logged_at=stamped.strftime(STAMP), series=series.strip(),
             forecaster=forecaster.strip(), as_of=as_of, prior_close=prior_close,
             reference_date=d_ref.isoformat(), resolves_on=resolves_on, p_up=p_up,
             baseline_p=0.5, demo=bool(demo), note=note,
@@ -159,7 +183,6 @@ def predict(path, series, prior_close, as_of, resolves_on, p_up, forecaster,
 
 def resolve(path, forecast_id, close, now=None, reference_close=None):
     """Append the outcome. The forecast row itself is never touched."""
-    now = _stamp(now)
     if not _num(close) or close <= 0:
         raise ValueError("close must be a positive number")
 
@@ -169,7 +192,8 @@ def resolve(path, forecast_id, close, now=None, reference_close=None):
             raise ValueError("no such forecast")
         if any(r["kind"] == "resolution" and r["forecast"] == forecast_id for r in rows):
             raise ValueError("already resolved")
-        if now.date().isoformat() < f["resolves_on"]:
+        stamped = _stamp(now)
+        if stamped.date().isoformat() < f["resolves_on"]:
             raise ValueError("too early: the resolution date has not arrived")
         ref = reference_close
         if f["reference_date"] == f["as_of"]:
@@ -181,17 +205,16 @@ def resolve(path, forecast_id, close, now=None, reference_close=None):
             raise ValueError("reference_close is required: the close on "
                              f"{f['reference_date']}")
         return dict(kind="resolution", forecast=forecast_id, close=close, reference_close=ref,
-                    outcome=int(close > ref), resolved_at=now.strftime(STAMP))
+                    outcome=int(close > ref), resolved_at=stamped.strftime(STAMP))
 
     return _append(path, build)
 
 
 def _checked_rows(path):
-    rows = read(path)
-    bad = _problems(rows)
+    bad = verify(path)
     if bad:
         raise ValueError("log fails verification, refusing to score: " + "; ".join(bad))
-    return rows
+    return read(path)
 
 
 def _score_rows(rows, series, forecaster, include_demo):

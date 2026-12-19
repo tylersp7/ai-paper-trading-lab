@@ -86,6 +86,6 @@ python3 -B forward.py score
 python3 -B forward.py verify
 ```
 
-The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock, so two overlapping runs get distinct ids.
+The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock (`fcntl`, so Unix only), and the clock is read inside it, so two overlapping runs get distinct ids and honest timestamps. A log whose last line has lost its newline is refused.
 
-`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name), and says "too few" until 250 forecasts have resolved within one of them. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.
+`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.
