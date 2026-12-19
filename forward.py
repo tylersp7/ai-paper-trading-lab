@@ -33,10 +33,33 @@ def _num(x):
 
 
 def _day(text, what):
+    """Parse a date and accept only its canonical form, YYYY-MM-DD.
+
+    Python 3.11+ also parses 20261223 and 2026-W52-3 as the same day, which would let
+    one price move be logged under several spellings.
+    """
     try:
-        return date.fromisoformat(text)
+        parsed = date.fromisoformat(text)
     except (TypeError, ValueError):
         raise ValueError(f"{what} must be an ISO date like 2026-12-21") from None
+    if parsed.isoformat() != text:
+        raise ValueError(f"{what} must be written as YYYY-MM-DD, not {text!r}")
+    return parsed
+
+
+def _canonical_day(text):
+    try:
+        _day(text, "date")
+    except ValueError:
+        return False
+    return True
+
+
+def _canonical_stamp(text):
+    try:
+        return datetime.strptime(text, STAMP).strftime(STAMP) == text
+    except (TypeError, ValueError):
+        return False
 
 
 def _hash(record):
@@ -68,6 +91,12 @@ def _problems(rows):
         if r.get("hash") != _hash(r):
             problems.append(f"line {n}: content changed after it was written")
         prev = r.get("hash")
+        for key in ("as_of", "reference_date", "resolves_on"):
+            if r.get("kind") == "forecast" and not _canonical_day(r.get(key)):
+                problems.append(f"line {n}: {key} {r.get(key)!r} is not canonical YYYY-MM-DD")
+        for key in ("logged_at", "resolved_at"):
+            if key in r and not _canonical_stamp(r[key]):
+                problems.append(f"line {n}: {key} {r[key]!r} is not canonical")
         if r.get("kind") == "forecast":
             if r["id"] in forecasts:
                 problems.append(f"line {n}: duplicate id {r['id']}")
@@ -94,16 +123,21 @@ def _problems(rows):
     return problems
 
 
-def _text_problems(text):
-    # A last record with no newline would be fused with the next append on one line.
-    return ["file does not end with a newline"] if text and not text.endswith("\n") else []
+def _terminator_problems(path):
+    """The file's last physical byte must be b"\\n". Read in binary: text mode would
+    translate a bare carriage return into a newline and hide the problem."""
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    with open(path, "rb") as raw:
+        raw.seek(-1, os.SEEK_END)
+        last = raw.read(1)
+    return [] if last == b"\n" else ["file does not end with a newline byte"]
 
 
 def verify(path):
     """List of problems. Empty means the chain and the clock order are intact."""
-    path = Path(path)
-    text = path.read_text() if path.exists() else ""
-    return _text_problems(text) + _problems(read(path))
+    return _terminator_problems(path) + _problems(read(path))
 
 
 def _append(path, build):
@@ -115,8 +149,7 @@ def _append(path, build):
     with open(path, "a+") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
-            fh.seek(0)
-            bad = _text_problems(fh.read())
+            bad = _terminator_problems(path)
             rows = read(path)
             bad += _problems(rows)
             if bad:

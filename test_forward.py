@@ -86,6 +86,28 @@ class Predict(LogCase):
         self.predict(as_of="2026-12-21", reference_date="2026-12-22", resolves="2026-12-24")
         self.assertEqual(len(f.read(self.path)), 5)
 
+    def test_only_canonical_iso_dates_are_accepted(self):
+        # Newer Pythons parse 20261223 and 2026-W52-3 as that same day.
+        for bad in ("20261223", "2026-W52-3", " 2026-12-23", "2026-12-23 ", "2026-12-23T00:00",
+                    "2026-12-3", "2026-12-23\n"):
+            for field in ("as_of", "resolves_on", "reference_date"):
+                kw = {"as_of": "2026-12-21", "resolves": "2026-12-24"}
+                if field == "reference_date":
+                    kw["reference_date"] = bad
+                elif field == "as_of":
+                    kw["as_of"] = bad
+                else:
+                    kw["resolves"] = bad
+                with self.assertRaises(ValueError, msg=f"{field}={bad!r}"):
+                    self.predict(**kw)
+        self.assertEqual(f.read(self.path), [])
+
+    def test_a_second_spelling_of_the_same_day_is_not_a_new_question(self):
+        self.predict(resolves="2026-12-24")
+        with self.assertRaises(ValueError):
+            self.predict(resolves="20261224")
+        self.assertEqual(len(f.read(self.path)), 1)
+
     def test_requires_a_forecaster_and_series(self):
         for field in ("forecaster", "series"):
             with self.assertRaises(ValueError):
@@ -252,6 +274,38 @@ class Chain(LogCase):
         with self.assertRaises(ValueError):
             f.score(self.path)
         self.assertEqual(self.path.read_text(), text.rstrip("\n"))  # nothing was joined on
+
+    def test_verify_rejects_a_stored_row_with_a_non_canonical_date(self):
+        for field, bad in (("resolves_on", "20261223"), ("as_of", "2026-W52-1"),
+                           ("reference_date", "20261221"), ("logged_at", "2026-12-21T12:00:00"),
+                           ("logged_at", "20261221T120000Z")):
+            self.forge([self.forecast_row(**{field: bad})])
+            self.assertTrue(any("not canonical" in p for p in f.verify(self.path)),
+                            f"{field}={bad!r} passed verify")
+
+    def test_the_same_day_spelled_two_ways_is_flagged_as_one_question(self):
+        self.forge([self.forecast_row(),
+                    self.forecast_row(id=2, resolves_on="20261223",
+                                      logged_at="2026-12-21T13:00:00Z")])
+        self.assertTrue(any("not canonical" in p for p in f.verify(self.path)))
+
+    def test_a_log_ending_in_a_bare_carriage_return_is_rejected(self):
+        self.predict()
+        raw = self.path.read_bytes()
+        self.assertTrue(raw.endswith(b"\n"))
+        bad = raw[:-1] + b"\r"
+        self.path.write_bytes(bad)
+        self.assertTrue(any("newline" in p for p in f.verify(self.path)))
+        with self.assertRaises(ValueError):
+            self.predict(resolves="2026-12-23")
+        with self.assertRaises(ValueError):
+            f.score(self.path)
+        self.assertEqual(self.path.read_bytes(), bad)  # refused: nothing appended
+
+    def test_a_crlf_terminator_is_still_a_newline(self):
+        self.predict()
+        self.path.write_bytes(self.path.read_bytes()[:-1] + b"\r\n")
+        self.assertEqual([p for p in f.verify(self.path) if "newline" in p], [])
 
     def test_ids_must_run_in_sequence(self):
         self.forge([self.forecast_row(id=2)])
