@@ -4,6 +4,8 @@ import fcntl
 import gzip
 import json
 import plistlib
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -87,7 +89,9 @@ class NormalDay(Base):
                          ("2026-12-22", "2026-12-23", "2026-12-24"))
         self.assertEqual(r["series"], daily.SERIES)
         last = forward.read(self.dir / "forward_log.jsonl")[-1]
-        self.assertEqual(self.head(), dict(start="2026-12-22", rows=1, last_hash=last["hash"]))
+        head = self.head()
+        self.assertEqual((head["start"], head["rows"], head["last_hash"]),
+                         ("2026-12-22", 1, last["hash"]))
         self.assertEqual(self.notes, [])
 
     def test_probability_comes_from_the_last_260_closes(self):
@@ -332,10 +336,11 @@ class NoNetwork(Base):
         self.assertIn("no route", self.notes[0])
         self.assertIn("no route", next(self.dir.glob("status-*.md")).read_text())
 
-    def test_missed_days_are_still_listed_with_no_network(self):
+    def test_days_missed_while_offline_are_listed_by_the_next_good_run(self):
         self.run_at(utc("2026-12-21", 17), "2026-12-21")
         self.run_at(utc("2026-12-23", 17), data=OSError("down"))
-        self.assertEqual(self.missed(), ["2026-12-22"])
+        self.run_at(utc("2026-12-28", 17), "2026-12-28")
+        self.assertEqual(self.missed(), ["2026-12-22", "2026-12-23", "2026-12-24"])
 
     def test_a_failing_notifier_does_not_hide_the_failure(self):
         def broken(_):
@@ -433,6 +438,183 @@ class FailingErrorFile(Base):
         self.assertTrue(any("changed" in n for n in self.notes))
 
 
+class Unusable(Base):
+    """A fault the person cannot see in the log must reach the notification and status file."""
+
+    def status(self):
+        return next(self.dir.glob("status-*.md")).read_text()
+
+    def test_an_error_file_that_is_a_folder_or_read_only_is_named(self):
+        for kind in ("folder", "read only"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.run_at(utc("2026-12-21", 17), "2026-12-21")
+                path = self.dir / "errors.jsonl"
+                if kind == "folder":
+                    path.mkdir()
+                else:
+                    path.touch()
+                    path.chmod(0o444)
+                self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+                self.assertEqual(len(self.rows()), 2)
+                self.assertIn("errors.jsonl cannot be read or written", " ".join(self.notes))
+                self.assertIn("errors.jsonl cannot be read or written", self.status())
+
+    def test_a_first_failed_append_is_named(self):
+        with mock.patch.object(daily, "_append_error", mock.Mock(side_effect=OSError("full"))):
+            self.run_at(utc("2026-12-22", 17), data=OSError("down"))
+        self.assertIn("errors.jsonl cannot", " ".join(self.notes))
+        self.assertIn("errors.jsonl cannot", self.status())
+
+    def test_a_folder_that_cannot_be_created_is_notified(self):
+        self.dir.parent.joinpath("data").write_text("a file, not a folder")
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertIn("folder or lock file", " ".join(self.notes))
+
+    def test_a_lock_file_that_cannot_be_opened_is_notified_and_listed(self):
+        (self.dir / "run.lock").mkdir(parents=True)
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertIn("folder or lock file", " ".join(self.notes))
+        self.assertIn("folder or lock file", self.status())
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+
+    def test_odd_error_lines_never_stop_the_status_file(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        (self.dir / "errors.jsonl").write_bytes(
+            b"[" * 100_000 + b"\n" + b'{"at": 1}\n'
+            b'{"at": "2026-12-21T17:00:00Z", "error": "\\ud800"}\n'
+            b'{"at": "2025-01-06T17:00:00Z", "error": "old week"}\n')
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 0)
+        text = self.status()
+        self.assertIn("Errors this week: 1", text)
+        self.assertIn("Damaged lines in errors.jsonl: 2", text)
+        self.assertNotIn("old week", text)
+
+    def test_a_dead_stderr_does_not_stop_the_report(self):
+        with mock.patch("sys.stderr") as err:
+            err.write.side_effect = OSError("full")
+            self.assertEqual(self.run_at(utc("2026-12-22", 17), data=OSError("down")), 1)
+        self.assertIn("down", self.status())
+
+
+class HeldNotification(Base):
+    def test_a_notification_that_failed_is_tried_once_more_and_only_once(self):
+        tries = []
+
+        def broken(message):
+            tries.append(message)
+            raise OSError("no notification centre")
+
+        def go(hour, notify):
+            data = history("2026-12-22")
+            return daily.run(self.dir, fetch=(lambda: data) if hour > 17 else
+                             mock.Mock(side_effect=OSError("down")),
+                             clock=lambda: utc("2026-12-22", hour), notify=notify)
+
+        go(17, broken)
+        go(19, broken)
+        go(20, broken)
+        self.assertEqual(len(tries), 2)
+        self.assertIn("down", tries[1])
+        self.assertTrue(tries[1].startswith("Earlier: "))
+
+    def test_the_retry_reaches_the_person(self):
+        self.run_at(utc("2026-12-22", 17), data=OSError("down"))
+        self.notes.clear()
+        daily.run(self.dir, fetch=mock.Mock(side_effect=OSError("down")),
+                  clock=lambda: utc("2026-12-22", 18),
+                  notify=mock.Mock(side_effect=OSError("off")))
+        self.run_at(utc("2026-12-22", 19), "2026-12-22")
+        self.assertEqual(len(self.notes), 1)
+        self.assertTrue(self.notes[0].startswith("Earlier: run failed: down"))
+
+
+class WrongClockAndBadFiles(Base):
+    def test_a_clock_set_ahead_lists_no_day_as_missed(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.assertEqual(self.run_at(utc("2027-01-22", 17), "2026-12-22"), 1)
+        self.assertEqual(self.missed(), [])
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.assertEqual([r["as_of"] for r in self.rows()], ["2026-12-21", "2026-12-22"])
+        self.assertEqual(self.missed(), [])
+
+    def test_a_first_run_with_the_clock_ahead_does_not_hide_later_missed_days(self):
+        self.run_at(utc("2027-01-22", 17), "2026-12-21")
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-23", 17), "2026-12-23")
+        self.assertEqual(self.missed(), ["2026-12-22"])
+
+    def test_a_rate_outside_the_plausible_range_is_refused(self):
+        for bad in (0.49, 2.01, 110.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                daily.parse(history("2026-12-22", change={"2026-12-15": bad}))
+        daily.parse(history("2026-12-22", change={"2026-12-15": 0.83, "2026-12-16": 1.6}))
+
+    def test_an_oversized_download_is_refused_without_reading_it_all(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = lambda n: b"x" * n
+        with mock.patch.object(daily, "MAX_BYTES", 10), \
+                mock.patch("urllib.request.urlopen", return_value=response), \
+                self.assertRaisesRegex(ValueError, "larger than"):
+            daily.fetch_ecb()
+        response.__enter__.return_value.read.assert_called_once_with(11)
+
+    def test_a_changed_or_removed_rates_file_is_refused(self):
+        for how in ("edited", "removed"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.run_at(utc("2026-12-21", 17), "2026-12-21")
+                path = self.dir / "rates.json"
+                if how == "edited":
+                    path.write_text(path.read_text().replace("1.1", "1.2", 1))
+                else:
+                    path.unlink()
+                before = self.log_bytes()
+                self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+                self.assertEqual(self.log_bytes(), before)
+                self.assertIn("rates.json", " ".join(self.notes))
+
+    def test_a_crash_between_the_head_and_the_rates_file_heals(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        real = daily.write_atomic
+
+        def crash(path, data):
+            if path.name == "rates.json":
+                raise OSError("power cut")
+            real(path, data)
+
+        with mock.patch.object(daily, "write_atomic", crash):
+            self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_a_log_with_rows_is_refused_when_both_side_files_are_gone(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        (self.dir / "head.json").unlink()
+        (self.dir / "rates.json").unlink()
+        before = self.log_bytes()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertEqual(self.log_bytes(), before)
+
+    def test_deleting_the_log_and_head_together_is_not_a_silent_restart(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        (self.dir / "forward_log.jsonl").unlink()
+        (self.dir / "head.json").unlink()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+
+    def test_the_readme_repair_makes_a_half_written_log_usable(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        path = self.dir / "forward_log.jsonl"
+        with open(path, "ab") as fh:
+            fh.write(b'{"kind": "forec')
+        readme = (HERE / "README.md").read_text()
+        code = readme.split("python3 -B -c '")[1].split("'\n")[0]
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=self.dir, check=True)
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 0)
+        self.assertEqual(len(self.rows()), 2)
+
+
 class LaunchAgent(unittest.TestCase):
     def test_weekdays_at_ten_and_noon_from_the_internal_disk_copy(self):
         raw = (HERE / "launchd" / "com.tylersp7.paperlab.daily.plist").read_bytes()
@@ -443,6 +625,23 @@ class LaunchAgent(unittest.TestCase):
         self.assertIn('"$HOME/paper-lab-record/app/daily.py"', command)
         self.assertNotIn(b"/Users/", raw)
         self.assertNotIn("RunAtLoad", plist)
+
+    def test_a_missing_or_broken_copy_of_the_program_shows_a_notification(self):
+        plist = plistlib.loads((HERE / "launchd" / "com.tylersp7.paperlab.daily.plist").read_bytes())
+        script = plist["ProgramArguments"][2]
+        with tempfile.TemporaryDirectory() as home:
+            seen = Path(home) / "shown"
+            fake = script.replace("/usr/bin/osascript", f'echo >> "{seen}"; true')
+            app = Path(home) / "paper-lab-record" / "app"
+            for source, shown in ((None, True), ("import nothing_here", True),
+                                  ("if __name__ == '__main__':\n    raise SystemExit(1)", False)):
+                with self.subTest(source=source):
+                    seen.unlink(missing_ok=True)
+                    if source:
+                        app.mkdir(parents=True, exist_ok=True)
+                        (app / "daily.py").write_text(source)
+                    subprocess.run(["/bin/sh", "-c", fake], env={"HOME": home}, cwd="/")
+                    self.assertEqual(seen.exists(), shown)
 
 
 if __name__ == "__main__":

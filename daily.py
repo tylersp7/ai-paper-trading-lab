@@ -30,6 +30,8 @@ NOTE = "Source: ECB statistics"
 CLOSES = 260
 PUBLISHED = time(15, 30, tzinfo=timezone.utc)  # ECB posts about 16:00 CET (15:00 UTC or earlier)
 DEADLINE = time(12, 0, tzinfo=timezone.utc)  # on D+1, before that day's rate is public
+MAX_BYTES = 50_000_000  # the real history file is a small fraction of this
+RATE_RANGE = (0.5, 2.0)  # EUR/USD has stayed well inside this since 1999
 DEFAULT_DIR = Path.home() / "paper-lab-record" / "data"
 
 
@@ -75,7 +77,13 @@ def sha(data):
 def fetch_ecb():
     request = urllib.request.Request(URL, headers={"User-Agent": "paper-lab-recorder"})
     with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+        return _bounded(response.read(MAX_BYTES + 1))
+
+
+def _bounded(data):
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"rate file is larger than {MAX_BYTES} bytes")
+    return data
 
 
 def notify_mac(message):
@@ -133,13 +141,14 @@ def _read_errors(path):
     try:
         lines = path.read_bytes().splitlines() if path.exists() else []
     except OSError:
-        return [], 1
+        return [], 0  # the status file says separately that the file cannot be used
     for line in lines:
         try:
             x = json.loads(line)
             when = datetime.strptime(x["at"], forward.STAMP)
-            entries.append((when, x["at"], str(x["error"])))
-        except (ValueError, KeyError, TypeError):
+            text = str(x["error"]).encode("utf-8", "replace").decode()
+            entries.append((when, x["at"], text))
+        except (ValueError, KeyError, TypeError, RecursionError):
             damaged += 1
     return entries, damaged
 
@@ -166,7 +175,7 @@ def parse(data):
             (value,) = [float(x) for x in usd]
         except (TypeError, ValueError):
             raise ValueError(f"rate file has no single USD number on {day}") from None
-        if not math.isfinite(value) or value <= 0:
+        if not RATE_RANGE[0] <= value <= RATE_RANGE[1]:
             raise ValueError(f"rate file has a bad USD number on {day}")
         rates[day] = value
     if not rates:
@@ -180,6 +189,8 @@ class Run:
         self.log = self.dir / "forward_log.jsonl"
         self.head = self.dir / "head.json"
         self.failed = False
+        self.pending = self.dir / "pending_notifications.json"
+        self.error_file_fault = None
 
     def problem(self, message):
         """Notify, record and print, each on its own. True when the report reached the file."""
@@ -188,6 +199,7 @@ class Run:
             self.notify(message)
         except Exception as err:
             _say(f"notification failed: {err}")
+            self.hold(message)
         recorded = False
         try:
             now = self.clock().astimezone(timezone.utc)
@@ -196,8 +208,61 @@ class Run:
             recorded = True
         except Exception as err:
             _say(f"errors.jsonl not written: {err}")
+            self.error_file_broken(err)
         _say(message)
         return recorded
+
+    def error_file_broken(self, err):
+        """Said once a run, by notification and in the status file."""
+        if self.error_file_fault:
+            return
+        self.error_file_fault = f"errors.jsonl cannot be read or written: {err}"
+        self.failed = True
+        try:
+            self.notify(self.error_file_fault)
+        except Exception as fail:
+            _say(f"notification failed: {fail}")
+            self.hold(self.error_file_fault)
+
+    def check_error_file(self):
+        path = self.dir / "errors.jsonl"
+        if os.path.lexists(path):
+            try:
+                with open(path, "a+b") as fh:
+                    fh.seek(0)
+                    fh.read(1)
+            except OSError as err:
+                self.error_file_broken(err)
+
+    def hold(self, message):
+        """Keep a notification that could not be shown, for one more try next run."""
+        try:
+            write_atomic(self.pending, json.dumps(self.held() + [message]).encode())
+        except Exception as err:
+            _say(f"could not keep the notification: {err}")
+
+    def held(self):
+        try:
+            found = json.loads(self.pending.read_text())
+            return [x for x in found if isinstance(x, str)]
+        except (OSError, ValueError, TypeError, RecursionError):
+            return []
+
+    def retry_held(self):
+        """Once only: the list is dropped before trying, and a second failure is not kept."""
+        messages = self.held()
+        try:
+            self.pending.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as err:
+            _say(f"could not clear held notifications: {err}")
+            return
+        for message in messages:
+            try:
+                self.notify(f"Earlier: {message}")
+            except Exception as err:
+                _say(f"notification failed again: {err}")
 
     def check_log(self):
         """The log must verify and still begin with what the second file remembers."""
@@ -206,8 +271,8 @@ class Run:
             raise ValueError("log fails verification: " + "; ".join(bad))
         rows = forward.read(self.log)
         if not self.head.exists():
-            if rows:
-                raise ValueError("head.json is missing but the log has rows")
+            if rows or any((self.dir / x).exists() for x in ("rates.json", "missed.jsonl")):
+                raise ValueError("head.json is missing but the log or its files are not empty")
             start = expected_day(self.clock()).isoformat()
             _write_json(self.head, dict(start=start, rows=0, last_hash=forward.GENESIS))
         head = json.loads(self.head.read_text())
@@ -226,7 +291,7 @@ class Run:
                 and r["series"] == SERIES and r["forecaster"] == FORECASTER and not r["demo"]]
 
     def list_missed(self):
-        """Calendar only, so it works with no network. A day is missed once it is too late."""
+        """A day is missed once it is too late. Call only after the file confirmed the date."""
         now = self.clock()
         d = date.fromisoformat(json.loads(self.head.read_text())["start"])
         have = {r["as_of"] for r in self.forecasts()}
@@ -253,6 +318,10 @@ class Run:
         if len(rates) < CLOSES:
             raise ValueError(f"rate file has {len(rates)} days, need {CLOSES}")
         path = self.dir / "rates.json"
+        head = json.loads(self.head.read_text())
+        current = sha(path.read_bytes()) if path.exists() else None
+        if "rates" in head and current not in head["rates"]:
+            raise ValueError("rates.json was changed or removed: it does not match head.json")
         seen = json.loads(path.read_text()) if path.exists() else dict(first={}, reported={})
         first, reported = seen["first"], seen["reported"]
         changed = [d for d, v in first.items() if rates.get(d) != v and reported.get(d, v) != rates.get(d)]
@@ -267,7 +336,15 @@ class Run:
             if not self.problem(f"ECB changed or dropped {len(changed)} past rate(s), kept "
                                 f"the first values: {listed}"):
                 seen["reported"] = before
-        _write_json(path, seen)
+        # head.json first, naming both the old and the new file, so a crash between heals.
+        new = (json.dumps(seen, sort_keys=True) + "\n").encode()
+        head = json.loads(self.head.read_text())
+        head["rates"] = [current, sha(new)]
+        head["start"] = min(head["start"], want)  # never later than a date the file confirms
+        _write_json(self.head, head)
+        write_atomic(path, new)
+        head["rates"] = [head["rates"][1]]  # the old file is no longer acceptable
+        _write_json(self.head, head)
         return first
 
     def forecast(self, rates):
@@ -316,6 +393,8 @@ class Run:
         errors = [(at, text) for when, at, text in entries
                   if when.isocalendar()[:2] == (year, week)]
         lines += ["", f"Errors this week: {len(errors)}"]
+        if self.error_file_fault:
+            lines.append(self.error_file_fault + ". This count may be incomplete.")
         lines += [f"- {at} {text}" for at, text in errors]
         if damaged:
             lines.append(f"Damaged lines in errors.jsonl: {damaged}")
@@ -326,13 +405,24 @@ def run(folder, fetch=fetch_ecb, clock=None, notify=notify_mac):
     """One run. Returns 0, or 1 when anything was refused, missed, changed or broken."""
     clock = clock or (lambda: datetime.now(timezone.utc))
     job = Run(folder, clock, notify)
-    job.dir.mkdir(parents=True, exist_ok=True)
-    with open(job.dir / "run.lock", "a") as lock:
+    try:
+        job.dir.mkdir(parents=True, exist_ok=True)
+        lock = open(job.dir / "run.lock", "a")
+    except OSError as err:
+        job.problem(f"run not started, the folder or lock file cannot be used: {err}")
+        try:
+            job.status()
+        except Exception as fail:
+            _say(f"status file not written: {fail}")
+        return 1
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        job.retry_held()
+        job.check_error_file()
         try:
             job.check_log()
-            job.list_missed()
             rates = job.keep_rates(fetch())
+            job.list_missed()  # only once the file confirms the clock is not wrong
             job.forecast(rates)
             job.resolve(rates)
             job.save_head()
