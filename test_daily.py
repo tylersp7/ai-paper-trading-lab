@@ -1,0 +1,449 @@
+"""Obligations of the daily recorder. Every rate here is made up; nothing is fetched."""
+
+import fcntl
+import gzip
+import json
+import plistlib
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import daily
+import forward
+
+HERE = Path(__file__).resolve().parent
+
+
+def utc(day, hour, minute=0):
+    y, m, d = map(int, day.split("-"))
+    return datetime(y, m, d, hour, minute, tzinfo=timezone.utc)
+
+
+def history(newest, n=None, change=None, order=None):
+    """A made-up ECB history file, newest day first. Like the real one it always starts on the
+    same date; n keeps only the newest n days."""
+    d, days = date.fromisoformat(newest), []
+    while d >= date(2025, 1, 2):
+        if daily.is_ecb_day(d):
+            days.append(d)
+        d -= timedelta(1)
+    days = days[:n]
+    rates = {x.isoformat(): 1.1 + ((x.toordinal() * 7) % 13) / 1000 for x in days}
+    rates.update(change or {})
+    keys = order or sorted(rates, reverse=True)
+    body = "".join(f'<Cube time="{k}"><Cube currency="USD" rate="{rates[k]}"/>'
+                   f'<Cube currency="JPY" rate="160.1"/></Cube>' for k in keys)
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<gesmes:Envelope '
+            'xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" '
+            'xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">'
+            f"<Cube>{body}</Cube></gesmes:Envelope>").encode()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "data"
+        self.notes = []
+
+    def run_at(self, when, newest=None, data=None, **kw):
+        def fetch():
+            if isinstance(data, Exception):
+                raise data
+            return data if data is not None else history(newest, **kw)
+        return daily.run(self.dir, fetch=fetch, clock=lambda: when, notify=self.notes.append)
+
+    def rows(self, kind="forecast"):
+        return [r for r in forward.read(self.dir / "forward_log.jsonl") if r["kind"] == kind]
+
+    def missed(self):
+        path = self.dir / "missed.jsonl"
+        return [json.loads(x)["day"] for x in path.read_text().splitlines()] if path.exists() else []
+
+    def log_bytes(self):
+        return (self.dir / "forward_log.jsonl").read_bytes()
+
+    def head(self):
+        return json.loads((self.dir / "head.json").read_text())
+
+
+class Calendar(unittest.TestCase):
+    def test_closing_days_and_weekends_are_not_forecast_days(self):
+        for day in ("2026-01-01", "2026-04-03", "2026-04-06", "2026-05-01", "2026-12-25",
+                    "2025-12-26", "2026-12-26", "2026-12-27", "2027-03-26", "2027-03-29"):
+            self.assertFalse(daily.is_ecb_day(date.fromisoformat(day)), day)
+        for day in ("2026-04-02", "2026-04-07", "2026-12-24", "2026-12-31"):
+            self.assertTrue(daily.is_ecb_day(date.fromisoformat(day)), day)
+
+
+class NormalDay(Base):
+    def test_one_forecast_row_for_today_about_the_next_two_ecb_days(self):
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 0)
+        (r,) = self.rows()
+        self.assertEqual((r["as_of"], r["reference_date"], r["resolves_on"]),
+                         ("2026-12-22", "2026-12-23", "2026-12-24"))
+        self.assertEqual(r["series"], daily.SERIES)
+        last = forward.read(self.dir / "forward_log.jsonl")[-1]
+        self.assertEqual(self.head(), dict(start="2026-12-22", rows=1, last_hash=last["hash"]))
+        self.assertEqual(self.notes, [])
+
+    def test_probability_comes_from_the_last_260_closes(self):
+        with mock.patch.object(forward, "suggest", wraps=forward.suggest) as spy:
+            self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        closes = spy.call_args.args[0]
+        self.assertEqual(len(closes), 260)
+        self.assertEqual(closes[-1], self.rows()[0]["prior_close"])
+
+    def test_a_forecast_never_uses_a_rate_from_after_its_day(self):
+        self.dir.mkdir()
+        job = daily.Run(self.dir, lambda: utc("2026-12-22", 17), self.notes.append)
+        rates = daily.parse(history("2026-12-31", change={"2026-12-22": 1.2}))
+        with mock.patch.object(forward, "suggest", wraps=forward.suggest) as spy:
+            job.forecast(rates)
+        self.assertEqual(spy.call_args.args[0][-1], 1.2)
+        self.assertEqual(self.rows()[0]["prior_close"], 1.2)
+
+    def test_a_second_run_waits_while_one_is_working(self):
+        self.dir.mkdir()
+        other = threading.Thread(daemon=True,
+                                 target=self.run_at, args=(utc("2026-12-22", 17), "2026-12-22"))
+        with open(self.dir / "run.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            other.start()
+            other.join(0.5)
+            self.assertTrue(other.is_alive())
+            self.assertFalse((self.dir / "forward_log.jsonl").exists())
+        other.join(10)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_the_raw_file_is_kept_with_its_hash_in_the_name(self):
+        data = history("2026-12-22")
+        self.run_at(utc("2026-12-22", 17), data=data)
+        (path,) = (self.dir / "raw").iterdir()
+        self.assertIn(daily.sha(data), path.name)
+        self.assertEqual(gzip.decompress(path.read_bytes()), data)
+
+    def test_earlier_forecast_is_scored_from_the_rates_of_exactly_its_two_dates(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22", change={"2026-12-22": 1.11})
+        self.assertEqual(self.rows("resolution"), [])
+        self.run_at(utc("2026-12-23", 17), "2026-12-23",
+                    change={"2026-12-22": 1.11, "2026-12-23": 1.25})
+        (done,) = self.rows("resolution")
+        self.assertEqual((done["forecast"], done["reference_close"], done["close"]), (1, 1.11, 1.25))
+        self.assertEqual(forward.verify(self.dir / "forward_log.jsonl"), [])
+
+    def test_no_score_is_shown_before_250_results(self):
+        for day in ("2026-12-21", "2026-12-22", "2026-12-23"):
+            self.run_at(utc(day, 17), day)
+        text = next(self.dir.glob("status-*.md")).read_text()
+        # The whole file is pinned: any added line could show a score under any label.
+        self.assertEqual(text, "# Paper Lab status, week 2026-W52\n\n"
+                         "Source: ECB statistics.\nUpdated 2026-12-23T17:00:00Z.\n\n"
+                         "- forecasts: 3\n- scored: 1 of 250\n- open: 2\n"
+                         "- missed days: 0\n\nErrors this week: 0\n")
+
+
+class RepeatRun(Base):
+    def test_a_second_run_the_same_day_adds_nothing(self):
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        before = self.log_bytes()
+        self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+        self.assertEqual(self.log_bytes(), before)
+        self.assertEqual(self.notes, [])
+
+
+class MissedDay(Base):
+    def test_a_skipped_ecb_day_is_listed_once_and_never_forecast_later(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-23", 17), "2026-12-23")
+        self.run_at(utc("2026-12-23", 19), "2026-12-23")
+        self.assertEqual([r["as_of"] for r in self.rows()], ["2026-12-21", "2026-12-23"])
+        self.assertEqual(self.missed(), ["2026-12-22"])
+        self.assertEqual(sum("missed" in n for n in self.notes), 1)
+        self.assertIn("2026-12-22", next(self.dir.glob("status-*.md")).read_text())
+
+    def test_a_day_is_not_missed_while_it_can_still_be_logged(self):
+        self.run_at(utc("2026-12-22", 17), data=OSError("down"))
+        self.assertEqual(self.missed(), [])
+        self.run_at(utc("2026-12-23", 9), "2026-12-22")
+        self.assertEqual([r["as_of"] for r in self.rows()], ["2026-12-22"])
+        self.assertEqual(self.missed(), [])
+
+
+class ClosingDay(Base):
+    def test_a_closing_day_is_neither_forecast_nor_missed(self):
+        self.run_at(utc("2026-12-24", 17), "2026-12-24")
+        self.assertEqual(self.run_at(utc("2026-12-25", 17), "2026-12-24"), 0)
+        self.run_at(utc("2026-12-28", 17), "2026-12-28")
+        self.assertEqual([(r["as_of"], r["reference_date"], r["resolves_on"]) for r in self.rows()],
+                         [("2026-12-24", "2026-12-28", "2026-12-29"),
+                          ("2026-12-28", "2026-12-29", "2026-12-30")])
+        self.assertEqual(self.missed(), [])
+        self.assertEqual(self.notes, [])
+
+    def test_before_publication_the_newest_expected_day_is_the_previous_one(self):
+        self.assertEqual(self.run_at(utc("2026-12-22", 9), "2026-12-21"), 0)
+        self.assertEqual([r["as_of"] for r in self.rows()], ["2026-12-21"])
+
+
+class RevisedRate(Base):
+    def test_a_changed_past_rate_is_reported_and_the_first_value_is_kept(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22", change={"2026-12-22": 1.11})
+        line = self.log_bytes().splitlines()[0]
+        revised = {"2026-12-21": 1.9, "2026-12-22": 1.5, "2026-12-23": 1.25}
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23", change=revised), 1)
+        self.assertTrue(any("2026-12-22" in n and "changed" in n for n in self.notes))
+        self.assertEqual(self.log_bytes().splitlines()[0], line)
+        (done,) = self.rows("resolution")
+        self.assertEqual(done["reference_close"], 1.11)
+        self.assertEqual(len(self.rows()), 3)
+        count = len(self.notes)
+        self.assertEqual(self.run_at(utc("2026-12-23", 19), "2026-12-23", change=revised), 0)
+        self.assertEqual(len(self.notes), count)
+
+    def test_a_past_day_dropped_from_the_file_is_reported(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        keys = [k for k in daily.parse(history("2026-12-22")) if k != "2026-12-17"]
+        self.run_at(utc("2026-12-22", 17), data=history("2026-12-22", order=keys))
+        self.assertTrue(any("2026-12-17" in n for n in self.notes))
+
+
+class LateRun(Base):
+    def test_after_noon_utc_on_the_next_day_nothing_is_logged(self):
+        self.assertEqual(self.run_at(utc("2026-12-23", 12, 0), "2026-12-22"), 1)
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+        self.assertEqual(self.missed(), ["2026-12-22"])
+        self.assertTrue(self.notes)
+
+    def test_one_minute_before_noon_is_still_in_time(self):
+        self.assertEqual(self.run_at(utc("2026-12-23", 11, 59), "2026-12-22"), 0)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_the_time_is_read_after_the_download(self):
+        times = [utc("2026-12-23", 11, 59)]
+
+        def fetch():
+            times[0] = utc("2026-12-23", 12, 1)
+            return history("2026-12-22")
+
+        daily.run(self.dir, fetch=fetch, clock=lambda: times[0], notify=self.notes.append)
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+
+
+class BrokenFiles(Base):
+    def assert_refused(self, **kw):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        before = self.log_bytes()
+        self.notes.clear()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), **kw), 1)
+        self.assertEqual(self.log_bytes(), before)
+        self.assertTrue(self.notes)
+
+    def test_a_half_downloaded_file(self):
+        self.assert_refused(data=history("2026-12-22")[:5000])
+
+    def test_an_empty_file(self):
+        self.assert_refused(data=b"")
+
+    def test_a_stale_file(self):
+        self.assert_refused(data=history("2026-12-21"))
+
+    def test_a_file_newer_than_the_clock_allows(self):
+        self.assert_refused(data=history("2026-12-23"))
+
+    def test_bad_numbers(self):
+        for bad in ("nan", "inf", -1.1, 0, "1,10", ""):
+            with self.subTest(bad=bad):
+                self.setUp()
+                self.assert_refused(data=history("2026-12-22", change={"2026-12-15": bad}))
+
+    def test_repeated_or_disordered_days(self):
+        keys = sorted(daily.parse(history("2026-12-22")), reverse=True)
+        for order in (keys + [keys[-1]], [keys[1], keys[0]] + keys[2:]):
+            with self.subTest():
+                self.setUp()
+                self.assert_refused(data=history("2026-12-22", order=order))
+
+    def test_a_document_type_declaration_is_refused(self):
+        data = history("2026-12-22").replace(b"?>\n", b'?>\n<!DOCTYPE x [<!ENTITY a "b">]>', 1)
+        self.assert_refused(data=data)
+
+    def test_too_little_history(self):
+        self.assert_refused(data=history("2026-12-22", n=100))
+
+    def test_a_half_written_log_line(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        with open(self.dir / "forward_log.jsonl", "ab") as fh:
+            fh.write(b'{"kind": "forec')
+        before = self.log_bytes()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertEqual(self.log_bytes(), before)
+        self.assertTrue(self.notes)
+
+    def test_a_deleted_last_line_is_caught_by_the_second_file(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        kept = self.log_bytes().splitlines(True)[0]
+        (self.dir / "forward_log.jsonl").write_bytes(kept)
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 1)
+        self.assertEqual(self.log_bytes(), kept)
+        self.assertEqual(self.head()["rows"], 2)
+        self.assertTrue(self.notes)
+
+    def test_an_edited_line_is_caught_even_on_a_run_with_nothing_to_append(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        path = self.dir / "forward_log.jsonl"
+        path.write_text(path.read_text().replace('"demo": false', '"demo": true', 1))
+        self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 1)
+        self.assertTrue(any("verification" in n for n in self.notes))
+
+    def test_a_lost_second_file_is_not_silently_rebuilt(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        (self.dir / "head.json").unlink()
+        before = self.log_bytes()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertEqual(self.log_bytes(), before)
+
+    def test_a_crash_after_the_append_heals_on_the_next_run(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        real = daily.write_atomic
+
+        def crash(path, data):
+            if path.name == "head.json":
+                raise OSError("power cut")
+            real(path, data)
+
+        with mock.patch.object(daily, "write_atomic", crash):
+            self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+        self.assertEqual((len(self.rows()), self.head()["rows"]), (2, 2))
+
+
+class NoNetwork(Base):
+    def test_failure_is_notified_listed_and_writes_no_row(self):
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), data=OSError("no route to host")), 1)
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+        self.assertIn("no route", self.notes[0])
+        self.assertIn("no route", next(self.dir.glob("status-*.md")).read_text())
+
+    def test_missed_days_are_still_listed_with_no_network(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-23", 17), data=OSError("down"))
+        self.assertEqual(self.missed(), ["2026-12-22"])
+
+    def test_a_failing_notifier_does_not_hide_the_failure(self):
+        def broken(_):
+            raise OSError("no notification centre")
+
+        def fetch():
+            raise OSError("down")
+
+        self.assertEqual(daily.run(self.dir, fetch=fetch, notify=broken,
+                                   clock=lambda: utc("2026-12-22", 17)), 1)
+        self.assertIn("down", next(self.dir.glob("status-*.md")).read_text())
+
+
+class BrokenSideFiles(Base):
+    def test_a_damaged_missed_list_is_still_reported(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        (self.dir / "missed.jsonl").write_bytes(b'{"day": "2026')
+        self.notes.clear()
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertTrue(any("status file not written" in n for n in self.notes))
+
+
+class FailingErrorFile(Base):
+    """The error file is a record, not a gate: losing it must not lose the report."""
+
+    REVISED = {"2026-12-21": 1.9}
+
+    def seed(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.notes.clear()
+
+    def revised_run(self, hour=17):
+        return self.run_at(utc("2026-12-22", hour), "2026-12-22", change=self.REVISED)
+
+    def status(self):
+        return next(self.dir.glob("status-*.md")).read_text()
+
+    def test_one_failed_append_still_notifies_and_the_change_is_reported_again(self):
+        self.seed()
+        real, calls = daily._append_error, []
+
+        def once(path, value):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError(28, "No space left")
+            real(path, value)
+
+        with mock.patch.object(daily, "_append_error", once):
+            self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIn("forecasts: 2", self.status())
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertIn("changed", self.status())
+        self.assertEqual(self.revised_run(20), 0)
+
+    def test_when_every_write_fails_the_notification_still_goes_out(self):
+        self.seed()
+        full = mock.Mock(side_effect=OSError(28, "No space left"))
+        with mock.patch.object(daily, "write_atomic", full), \
+                mock.patch.object(daily, "_append_error", full):
+            self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(self.notes)
+        self.notes.clear()
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+
+    def test_one_damaged_line_stops_nothing(self):
+        self.seed()
+        (self.dir / "errors.jsonl").write_bytes(b'{"at": "2026-\xff')
+        self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.assertIn("Errors this week: 1", self.status())
+        self.assertIn("Damaged lines in errors.jsonl: 1", self.status())
+        self.assertEqual(self.revised_run(19), 0)
+
+    def test_dying_between_report_and_memory_repeats_the_report(self):
+        self.seed()
+
+        class Died(BaseException):
+            pass
+
+        real = daily.write_atomic
+
+        def die(path, data):
+            if path.name == "rates.json":
+                raise Died
+            real(path, data)
+
+        with mock.patch.object(daily, "write_atomic", die), self.assertRaises(Died):
+            self.revised_run()
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.notes.clear()
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+
+
+class LaunchAgent(unittest.TestCase):
+    def test_weekdays_at_ten_and_noon_from_the_internal_disk_copy(self):
+        raw = (HERE / "launchd" / "com.tylersp7.paperlab.daily.plist").read_bytes()
+        plist = plistlib.loads(raw)
+        times = {(x["Weekday"], x["Hour"], x["Minute"]) for x in plist["StartCalendarInterval"]}
+        self.assertEqual(times, {(d, h, 0) for d in range(1, 6) for h in (10, 12)})
+        command = " ".join(plist["ProgramArguments"])
+        self.assertIn('"$HOME/paper-lab-record/app/daily.py"', command)
+        self.assertNotIn(b"/Users/", raw)
+        self.assertNotIn("RunAtLoad", plist)
+
+
+if __name__ == "__main__":
+    unittest.main()
