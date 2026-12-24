@@ -68,7 +68,7 @@ This example skips weekends and does not represent an exchange calendar. It allo
 
 ## Research program
 
-Paper Lab is now a paper-only research program. It still has no brokerage connection, account, order interface, paid data or timer, and it gives no investment advice. The invented 30-bar path remains a method test bench: it holds no evidence about any real market.
+Paper Lab is now a paper-only research program. It still has no brokerage connection, account, order interface or paid data, and it gives no investment advice. No timer is switched on. The invented 30-bar path remains a method test bench: it holds no evidence about any real market.
 
 - [docs/RESEARCH-PLAN.md](docs/RESEARCH-PLAN.md): the question, hypotheses, phases, free data options and the success and stop criteria, fixed before any forward row.
 - [docs/PERSONAL-USE.md](docs/PERSONAL-USE.md): what evidence would be needed before anyone could rely on the lab, and the risks. It makes no recommendation to trade.
@@ -88,4 +88,35 @@ python3 -B forward.py verify
 
 The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock (`fcntl`, so Unix only), and the clock is read inside it, so two overlapping runs get distinct ids and honest timestamps. A log whose last line has lost its newline is refused.
 
-`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. Commit `forward_log.jsonl` after each entry: deleting the last line is not detectable from the file alone, but git history is.
+`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
+
+## Daily recorder
+
+`daily.py` records one paper forecast a day on the European Central Bank's euro/dollar reference rate, with no AI in the run. Source: ECB statistics. The rates are published for information only; nothing here is for transactions or advice.
+
+One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml), keeps a compressed copy, checks it, logs at most one forecast, scores the forecasts whose outcome is out and writes `status-<year>-W<week>.md` (rows, missed days, errors; no score). Running it twice is safe. It shows a Mac notification when a check fails, a forecast is refused, a day is missed or a past rate changed.
+
+- A forecast for day D is refused after 12:00 UTC on the next ECB day. A day with no forecast goes in `missed.jsonl` and is never filled in later. A Mac that was off reports it at its next run.
+- ECB days are weekdays except 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December. An extra closing day would show up as a failed check.
+- `head.json` holds the log's row count and last hash. Do not edit the folder by hand; a run refuses a log that no longer matches.
+
+**Dry week.** Run it by hand into a throwaway folder, on five ECB days, after 09:00 Denver (the rate is out by then):
+
+```bash
+python3 -B daily.py --dir ~/paper-lab-dry-week
+```
+
+**Start.** The real log lives in `~/paper-lab-record/data`, the code in `~/paper-lab-record/app` (a clone checked out at a reviewed commit). The timer runs on weekdays at 10:00 and 12:00 in the Mac's local time. Only you switch it on:
+
+```bash
+cp ~/paper-lab-record/app/launchd/com.tylersp7.paperlab.daily.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tylersp7.paperlab.daily.plist
+```
+
+**Stop.**
+
+```bash
+launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
+```
+
+**Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. Do not run `forward.py score` on this log before 250 forecasts have resolved: it prints a score at any count, and nobody reads one before then.

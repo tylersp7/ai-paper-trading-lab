@@ -3,8 +3,9 @@
 Append-only JSON lines. Each record carries the SHA-256 of the one before it, so
 an edit or a deleted middle line is detectable. A forecast is stamped with the
 clock when it is logged and is refused unless its outcome date is still ahead.
-Nothing here fetches data, reads an account, places an order or runs on a timer:
-a person types each close from a public source, then runs one command.
+Nothing here fetches data, reads an account, places an order or runs on a timer.
+It can be run by hand, one command at a time; daily.py is the script that downloads
+the public ECB rate and calls it once a day.
 Unix only: appends take an fcntl.flock lock, which Windows does not provide.
 """
 
