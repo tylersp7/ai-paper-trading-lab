@@ -43,9 +43,9 @@ Decide, before the first forward row, the largest loss you could sit through wit
 - **Overfitting and drift.** A rule that fits the past can fail as conditions change.
 - **Small samples.** Short logs produce lucky streaks. Treat any result before 250 as noise.
 - **Data.** Free data can be wrong, revised after the fact, or missing companies that failed. Terms of use also need reading before any fetch.
-- **Hand entry.** Typed closes can be mistyped. The log proves order, not accuracy.
+- **Entry.** Closes typed by hand can be mistyped, and the daily recorder depends on the published file being right. The log proves order, not accuracy.
 - **Authority.** A neat report can feel like advice. It is a test of a method. Treat output from any AI agent about markets as a hypothesis to test, never a signal to act on.
-- **Scope creep.** Connecting a broker, adding paid data or adding a timer would each change the risk. None is part of this project.
+- **Scope creep.** Connecting a broker or adding paid data would change the risk; neither is part of this project. A timer file for the daily recorder exists, and only the owner may switch it on.
 
 ## What would change this assessment
 

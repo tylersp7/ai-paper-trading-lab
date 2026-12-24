@@ -1,9 +1,11 @@
 """Obligations of the daily recorder. Every rate here is made up; nothing is fetched."""
 
+import fcntl
 import gzip
 import json
 import plistlib
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -95,6 +97,28 @@ class NormalDay(Base):
         self.assertEqual(len(closes), 260)
         self.assertEqual(closes[-1], self.rows()[0]["prior_close"])
 
+    def test_a_forecast_never_uses_a_rate_from_after_its_day(self):
+        self.dir.mkdir()
+        job = daily.Run(self.dir, lambda: utc("2026-12-22", 17), self.notes.append)
+        rates = daily.parse(history("2026-12-31", change={"2026-12-22": 1.2}))
+        with mock.patch.object(forward, "suggest", wraps=forward.suggest) as spy:
+            job.forecast(rates)
+        self.assertEqual(spy.call_args.args[0][-1], 1.2)
+        self.assertEqual(self.rows()[0]["prior_close"], 1.2)
+
+    def test_a_second_run_waits_while_one_is_working(self):
+        self.dir.mkdir()
+        other = threading.Thread(daemon=True,
+                                 target=self.run_at, args=(utc("2026-12-22", 17), "2026-12-22"))
+        with open(self.dir / "run.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            other.start()
+            other.join(0.5)
+            self.assertTrue(other.is_alive())
+            self.assertFalse((self.dir / "forward_log.jsonl").exists())
+        other.join(10)
+        self.assertEqual(len(self.rows()), 1)
+
     def test_the_raw_file_is_kept_with_its_hash_in_the_name(self):
         data = history("2026-12-22")
         self.run_at(utc("2026-12-22", 17), data=data)
@@ -116,9 +140,11 @@ class NormalDay(Base):
         for day in ("2026-12-21", "2026-12-22", "2026-12-23"):
             self.run_at(utc(day, 17), day)
         text = next(self.dir.glob("status-*.md")).read_text()
-        self.assertIn("scored: 1 of 250", text)
-        for word in ("brier", "skill", "interval"):
-            self.assertNotIn(word, text.lower())
+        # The whole file is pinned: any added line could show a score under any label.
+        self.assertEqual(text, "# Paper Lab status, week 2026-W52\n\n"
+                         "Source: ECB statistics.\nUpdated 2026-12-23T17:00:00Z.\n\n"
+                         "- forecasts: 3\n- scored: 1 of 250\n- open: 2\n"
+                         "- missed days: 0\n\nErrors this week: 0\n")
 
 
 class RepeatRun(Base):
@@ -330,6 +356,81 @@ class BrokenSideFiles(Base):
         self.notes.clear()
         self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
         self.assertTrue(any("status file not written" in n for n in self.notes))
+
+
+class FailingErrorFile(Base):
+    """The error file is a record, not a gate: losing it must not lose the report."""
+
+    REVISED = {"2026-12-21": 1.9}
+
+    def seed(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.notes.clear()
+
+    def revised_run(self, hour=17):
+        return self.run_at(utc("2026-12-22", hour), "2026-12-22", change=self.REVISED)
+
+    def status(self):
+        return next(self.dir.glob("status-*.md")).read_text()
+
+    def test_one_failed_append_still_notifies_and_the_change_is_reported_again(self):
+        self.seed()
+        real, calls = daily._append_error, []
+
+        def once(path, value):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError(28, "No space left")
+            real(path, value)
+
+        with mock.patch.object(daily, "_append_error", once):
+            self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIn("forecasts: 2", self.status())
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertIn("changed", self.status())
+        self.assertEqual(self.revised_run(20), 0)
+
+    def test_when_every_write_fails_the_notification_still_goes_out(self):
+        self.seed()
+        full = mock.Mock(side_effect=OSError(28, "No space left"))
+        with mock.patch.object(daily, "write_atomic", full), \
+                mock.patch.object(daily, "_append_error", full):
+            self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(self.notes)
+        self.notes.clear()
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+
+    def test_one_damaged_line_stops_nothing(self):
+        self.seed()
+        (self.dir / "errors.jsonl").write_bytes(b'{"at": "2026-\xff')
+        self.assertEqual(self.revised_run(), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.assertIn("Errors this week: 1", self.status())
+        self.assertIn("Damaged lines in errors.jsonl: 1", self.status())
+        self.assertEqual(self.revised_run(19), 0)
+
+    def test_dying_between_report_and_memory_repeats_the_report(self):
+        self.seed()
+
+        class Died(BaseException):
+            pass
+
+        real = daily.write_atomic
+
+        def die(path, data):
+            if path.name == "rates.json":
+                raise Died
+            real(path, data)
+
+        with mock.patch.object(daily, "write_atomic", die), self.assertRaises(Died):
+            self.revised_run()
+        self.assertTrue(any("changed" in n for n in self.notes))
+        self.notes.clear()
+        self.assertEqual(self.revised_run(19), 1)
+        self.assertTrue(any("changed" in n for n in self.notes))
 
 
 class LaunchAgent(unittest.TestCase):

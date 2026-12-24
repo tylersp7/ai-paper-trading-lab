@@ -4,7 +4,7 @@
 
 ![Simulated return from February 5 to March 18. The learner lost 4.82% while the fixed rule gained 1.83%.](comparison.svg)
 
-This is an offline Python exercise in evaluating a model. All prices, dates and balances are fictional inputs to a simulation. There is no brokerage connection, market data download or order interface. This single example cannot establish future performance.
+This is a Python exercise in evaluating a model. The comparison below runs offline: its prices, dates and balances are fictional inputs to a simulation. The only download anywhere in the project is one public euro/dollar rate file, by the [daily recorder](#daily-recorder). There is no brokerage connection or order interface. This single example cannot establish future performance.
 
 ## Reproduce the comparison
 
@@ -100,13 +100,22 @@ One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxr
 - ECB days are weekdays except 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December. An extra closing day would show up as a failed check.
 - `head.json` holds the log's row count and last hash. Do not edit the folder by hand; a run refuses a log that no longer matches.
 
-**Dry week.** Run it by hand into a throwaway folder, on five ECB days, after 09:00 Denver (the rate is out by then):
+**Dry week.** Run it by hand into a throwaway folder, on five ECB days, after 10:00 Denver (the rate is out by then):
 
 ```bash
 python3 -B daily.py --dir ~/paper-lab-dry-week
 ```
 
-**Start.** The real log lives in `~/paper-lab-record/data`, the code in `~/paper-lab-record/app` (a clone checked out at a reviewed commit). The timer runs on weekdays at 10:00 and 12:00 in the Mac's local time. Only you switch it on:
+**Start.** The real log lives in `~/paper-lab-record/data`, the code in `~/paper-lab-record/app` (a clone checked out at a reviewed commit). The timer runs on weekdays at 10:00 and 12:00 in the Mac's local time.
+
+First make the pinned copy, with `REVIEWED_COMMIT` replaced by the merge commit you reviewed:
+
+```bash
+git clone https://github.com/tylersp7/ai-paper-trading-lab ~/paper-lab-record/app
+git -C ~/paper-lab-record/app checkout --detach REVIEWED_COMMIT
+```
+
+Then switch the timer on. Only you do this:
 
 ```bash
 cp ~/paper-lab-record/app/launchd/com.tylersp7.paperlab.daily.plist ~/Library/LaunchAgents/

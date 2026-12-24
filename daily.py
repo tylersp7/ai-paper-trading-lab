@@ -108,6 +108,42 @@ def _add_line(path, value):
     write_atomic(path, "".join(json.dumps(x, sort_keys=True) + "\n" for x in lines).encode())
 
 
+def _say(message):
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):  # a full disk must not stop the run
+        pass
+
+
+def _append_error(path, value):
+    """Append without reading the old lines, so one damaged line cannot block new ones."""
+    with open(path, "a+b") as fh:
+        start = b""
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            start = b"" if fh.read(1) == b"\n" else b"\n"
+        fh.write(start + (json.dumps(value, sort_keys=True) + "\n").encode())
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _read_errors(path):
+    """(entries, count of damaged lines). Never raises for bad content."""
+    entries, damaged = [], 0
+    try:
+        lines = path.read_bytes().splitlines() if path.exists() else []
+    except OSError:
+        return [], 1
+    for line in lines:
+        try:
+            x = json.loads(line)
+            when = datetime.strptime(x["at"], forward.STAMP)
+            entries.append((when, x["at"], str(x["error"])))
+        except (ValueError, KeyError, TypeError):
+            damaged += 1
+    return entries, damaged
+
+
 def parse(data):
     """{day: USD rate} from the ECB history file, or ValueError. Newest day comes first."""
     if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
@@ -146,14 +182,22 @@ class Run:
         self.failed = False
 
     def problem(self, message):
+        """Notify, record and print, each on its own. True when the report reached the file."""
         self.failed = True
-        now = self.clock().astimezone(timezone.utc)
-        print(message, file=sys.stderr)
-        _add_line(self.dir / "errors.jsonl", dict(at=now.strftime(forward.STAMP), error=message))
         try:
             self.notify(message)
-        except Exception as err:  # the error is already on disk and in the status file
-            print(f"notification failed: {err}", file=sys.stderr)
+        except Exception as err:
+            _say(f"notification failed: {err}")
+        recorded = False
+        try:
+            now = self.clock().astimezone(timezone.utc)
+            _append_error(self.dir / "errors.jsonl",
+                          dict(at=now.strftime(forward.STAMP), error=message))
+            recorded = True
+        except Exception as err:
+            _say(f"errors.jsonl not written: {err}")
+        _say(message)
+        return recorded
 
     def check_log(self):
         """The log must verify and still begin with what the second file remembers."""
@@ -212,15 +256,18 @@ class Run:
         seen = json.loads(path.read_text()) if path.exists() else dict(first={}, reported={})
         first, reported = seen["first"], seen["reported"]
         changed = [d for d, v in first.items() if rates.get(d) != v and reported.get(d, v) != rates.get(d)]
+        before = dict(reported)
         for d in changed:
             reported[d] = rates.get(d)
         for d, v in rates.items():
             first.setdefault(d, v)
-        _write_json(path, seen)
         if changed:
             listed = ", ".join(sorted(changed, reverse=True)[:5])
-            self.problem(f"ECB changed or dropped {len(changed)} past rate(s), kept the "
-                         f"first values: {listed}")
+            # Report first, remember second: a failure repeats the report, never loses it.
+            if not self.problem(f"ECB changed or dropped {len(changed)} past rate(s), kept "
+                                f"the first values: {listed}"):
+                seen["reported"] = before
+        _write_json(path, seen)
         return first
 
     def forecast(self, rates):
@@ -265,10 +312,13 @@ class Run:
             lines.append(f"- log cannot be counted: {err}")
         missed = [x["day"] for x in _read_lines(self.dir / "missed.jsonl")]
         lines.append(f"- missed days: {len(missed)}" + (": " + ", ".join(missed) if missed else ""))
-        errors = [x for x in _read_lines(self.dir / "errors.jsonl")
-                  if datetime.strptime(x["at"], forward.STAMP).isocalendar()[:2] == (year, week)]
+        entries, damaged = _read_errors(self.dir / "errors.jsonl")
+        errors = [(at, text) for when, at, text in entries
+                  if when.isocalendar()[:2] == (year, week)]
         lines += ["", f"Errors this week: {len(errors)}"]
-        lines += [f"- {x['at']} {x['error']}" for x in errors]
+        lines += [f"- {at} {text}" for at, text in errors]
+        if damaged:
+            lines.append(f"Damaged lines in errors.jsonl: {damaged}")
         write_atomic(self.dir / f"status-{year}-W{week:02d}.md", ("\n".join(lines) + "\n").encode())
 
 
