@@ -433,6 +433,25 @@ class NoInterimScore(unittest.TestCase):
                                       "enough", "verdict"})
             self.assertIn("too few", z["verdict"])
 
+    def test_between_the_two_readings_the_first_one_stays_and_nothing_newer_shows(self):
+        # With a minimum of 2: read at 2 and at 4. The first two forecasts come true,
+        # the later ones do not, so any later result changes the score.
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            seen = []
+            for i in range(5):
+                f.predict(log, "s", 1.0, "2026-12-21", f"2026-12-{23 + i}", 0.7, "online",
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+                f.resolve(log, i + 1, 1.2 if i < 2 else 1.0, now=at("2026-12-31", 22),
+                          reference_close=1.1)
+                out = io.StringIO()
+                with mock.patch.object(f, "MIN_RESOLVED", 2), contextlib.redirect_stdout(out):
+                    f._cli(["--log", log, "score", "--forecaster", "online"])
+                (z,) = json.loads(out.getvalue())
+                self.assertEqual(z["resolved"], i + 1)
+                seen.append((z.get("read_at"), round(z.get("brier", -1), 4)))
+        self.assertEqual(seen, [(None, -1), (2, 0.09), (2, 0.09), (4, 0.29), (4, 0.29)])
+
     def test_the_score_is_printed_from_the_minimum_on(self):
         for z in self.cli(1):
             self.assertAlmostEqual(z["brier"], 0.09)

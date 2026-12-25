@@ -88,7 +88,7 @@ python3 -B forward.py verify
 
 The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock (`fcntl`, so Unix only), and the clock is read inside it, so two overlapping runs get distinct ids and honest timestamps. A log whose last line has lost its newline is refused.
 
-`score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
+`score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, then shows the score of the first 250 until 500 have resolved and of the first 500 from then on, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
 
 ## Daily recorder
 
@@ -141,4 +141,4 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tylersp7.paperlab.da
 launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
 ```
 
-**Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. `python3 -B forward.py --log ~/paper-lab-record/data/forward_log.jsonl score` says "too few" and prints no score until a rule has 250 resolved forecasts.
+**Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. `python3 -B forward.py --log ~/paper-lab-record/data/forward_log.jsonl score` says "too few" and prints no score until a rule has 250 resolved forecasts, then shows only the first 250, or from 500 the first 500. It is not the pass reading in the research plan.

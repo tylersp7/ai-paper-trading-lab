@@ -251,7 +251,7 @@ def _checked_rows(path):
     return read(path)
 
 
-def _score_rows(rows, series, forecaster, include_demo):
+def _score_rows(rows, series, forecaster, include_demo, reading=False):
     done = {r["forecast"]: r for r in rows if r["kind"] == "resolution"}
     mine = [r for r in rows if r["kind"] == "forecast"
             and (include_demo or not r["demo"])
@@ -259,13 +259,18 @@ def _score_rows(rows, series, forecaster, include_demo):
     closed = [dict(probability_up=r["p_up"], outcome=done[r["id"]]["outcome"],
                    confidence=max(r["p_up"], 1 - r["p_up"]))
               for r in mine if r["id"] in done]
-    b = h.brier_report(closed)
-    diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in closed]
+    used = closed
+    if reading and len(closed) >= MIN_RESOLVED:  # judged at 250 and at 500, never between
+        used = closed[:MIN_RESOLVED * (2 if len(closed) >= 2 * MIN_RESOLVED else 1)]
+    b = h.brier_report(used)
+    diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in used]
     out = dict(series=series, forecaster=forecaster, resolved=len(closed),
                unresolved=len(mine) - len(closed), brier=b["brier"],
                baseline_brier=0.25 if closed else None, skill=b["skill"], report=b,
                needed=MIN_RESOLVED, enough=len(closed) >= MIN_RESOLVED,
                interval=h.block_bootstrap_ci(diffs, 5, seed=1) if len(diffs) >= 10 else None)
+    if reading and out["enough"]:
+        out["read_at"] = len(used)
     if not closed:
         out["verdict"] = "no resolved forecasts: nothing to score"
     elif not out["enough"]:
@@ -283,13 +288,14 @@ def _groups(rows, include_demo):
                    and (include_demo or not r["demo"])})
 
 
-def score_all(path, include_demo=False):
+def score_all(path, include_demo=False, reading=False):
     """One result per (series, forecaster). The 250 gate is counted inside each."""
     rows = _checked_rows(path)
-    return {k: _score_rows(rows, k[0], k[1], include_demo) for k in _groups(rows, include_demo)}
+    return {k: _score_rows(rows, k[0], k[1], include_demo, reading)
+            for k in _groups(rows, include_demo)}
 
 
-def score(path, include_demo=False, series=None, forecaster=None):
+def score(path, include_demo=False, series=None, forecaster=None, reading=False):
     """Score one series and forecaster. Pooling several into one count is refused."""
     rows = _checked_rows(path)
     keys = [k for k in _groups(rows, include_demo)
@@ -298,8 +304,8 @@ def score(path, include_demo=False, series=None, forecaster=None):
         raise ValueError("several series/forecasters in this log; name one with series= and "
                          "forecaster= (or use score_all): " + "; ".join(map(str, keys)))
     if not keys:
-        return _score_rows(rows, series, forecaster, include_demo)
-    return _score_rows(rows, keys[0][0], keys[0][1], include_demo)
+        return _score_rows(rows, series, forecaster, include_demo, reading)
+    return _score_rows(rows, keys[0][0], keys[0][1], include_demo, reading)
 
 
 def suggest(closes):
@@ -341,9 +347,9 @@ def _cli(argv, now=None):
         out = resolve(a.log, a.id, a.close, now=now, reference_close=a.reference_close)
     elif a.cmd == "score":
         if a.series or a.forecaster:
-            out = [score(a.log, series=a.series, forecaster=a.forecaster)]
+            out = [score(a.log, series=a.series, forecaster=a.forecaster, reading=True)]
         else:
-            out = list(score_all(a.log).values()) or [score(a.log)]
+            out = list(score_all(a.log, reading=True).values()) or [score(a.log, reading=True)]
         for z in out:
             z.pop("report")
             if not z["enough"]:  # nobody reads a score before the minimum
