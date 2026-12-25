@@ -529,6 +529,54 @@ class HeldNotification(Base):
         self.assertTrue(self.notes[0].startswith("Earlier: run failed: down"))
 
 
+class HeldAndFaultGuards(Base):
+    def read_only_error_file(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        path = self.dir / "errors.jsonl"
+        path.touch()
+        path.chmod(0o444)
+        self.notes.clear()
+
+    def job(self):
+        self.dir.mkdir(exist_ok=True)
+        return daily.Run(self.dir, lambda: utc("2026-12-22", 17), self.notes.append)
+
+    def test_a_broken_error_file_is_said_once_a_run(self):
+        self.read_only_error_file()
+        self.run_at(utc("2026-12-22", 17), data=OSError("down"))
+        self.assertEqual(sum("cannot be read or written" in n for n in self.notes), 1)
+
+    def test_the_broken_error_file_message_is_held_if_it_cannot_be_shown(self):
+        self.read_only_error_file()
+        daily.run(self.dir, fetch=mock.Mock(side_effect=OSError("down")),
+                  clock=lambda: utc("2026-12-22", 17),
+                  notify=mock.Mock(side_effect=OSError("off")))
+        self.assertIn("cannot be read or written", " ".join(self.job().held()))
+
+    def test_holding_a_message_keeps_the_earlier_ones(self):
+        job = self.job()
+        job.hold("first")
+        job.hold("second")
+        self.assertEqual(job.held(), ["first", "second"])
+
+    def test_a_message_that_cannot_be_held_does_not_stop_the_run(self):
+        with mock.patch.object(daily, "write_atomic", mock.Mock(side_effect=OSError("full"))):
+            self.job().hold("lost")
+
+    def test_a_damaged_held_file_is_ignored(self):
+        job = self.job()
+        for content, kept in (("{not json", []), ("5", []), ('[1, "x", null]', ["x"])):
+            with self.subTest(content=content):
+                job.pending.write_text(content)
+                self.assertEqual(job.held(), kept)
+
+    def test_a_missed_list_without_the_second_file_is_refused(self):
+        self.dir.mkdir()
+        (self.dir / "missed.jsonl").write_text('{"day": "2026-12-18"}\n')
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertFalse((self.dir / "forward_log.jsonl").exists())
+
+
 class WrongClockAndBadFiles(Base):
     def test_a_clock_set_ahead_lists_no_day_as_missed(self):
         self.run_at(utc("2026-12-21", 17), "2026-12-21")
@@ -640,8 +688,9 @@ class LaunchAgent(unittest.TestCase):
                     if source:
                         app.mkdir(parents=True, exist_ok=True)
                         (app / "daily.py").write_text(source)
-                    subprocess.run(["/bin/sh", "-c", fake], env={"HOME": home}, cwd="/")
+                    done = subprocess.run(["/bin/sh", "-c", fake], env={"HOME": home}, cwd="/")
                     self.assertEqual(seen.exists(), shown)
+                    self.assertNotEqual(done.returncode, 0)  # the program here exits 1 too
 
 
 if __name__ == "__main__":

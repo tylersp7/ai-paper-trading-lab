@@ -8,7 +8,7 @@
 	<array>
 		<string>/bin/sh</string>
 		<string>-c</string>
-		<string>D="$HOME/paper-lab-record/data"; mkdir -p "$D"; if PYTHONPATH="$HOME/paper-lab-record/app" /usr/bin/python3 -B -c "import daily" &gt;&gt; "$D/run.log" 2&gt;&amp;1; then exec /usr/bin/python3 -B "$HOME/paper-lab-record/app/daily.py" &gt;&gt; "$D/run.log" 2&gt;&amp;1; else /usr/bin/osascript -e 'display notification "The recorder did not start. See run.log." with title "Paper Lab"'; fi</string>
+		<string>D="$HOME/paper-lab-record/data"; mkdir -p "$D"; if PYTHONPATH="$HOME/paper-lab-record/app" /usr/bin/python3 -B -c "import daily" &gt;&gt; "$D/run.log" 2&gt;&amp;1; then exec /usr/bin/python3 -B "$HOME/paper-lab-record/app/daily.py" &gt;&gt; "$D/run.log" 2&gt;&amp;1; else /usr/bin/osascript -e 'display notification "The recorder did not start. See run.log." with title "Paper Lab"'; exit 1; fi</string>
 	</array>
 	<key>StartCalendarInterval</key>
 	<array>

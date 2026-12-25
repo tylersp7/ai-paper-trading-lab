@@ -11,7 +11,6 @@ import fcntl
 import gzip
 import hashlib
 import json
-import math
 import os
 import subprocess
 import sys
