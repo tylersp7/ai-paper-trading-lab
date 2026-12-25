@@ -152,3 +152,5 @@ launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
 **Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. `python3 -B forward.py --log ~/paper-lab-record/data/forward_log.jsonl score` says "too few" and prints no score until a rule has 250 resolved forecasts, then shows only the first 250 scored, or from 500 the first 500. It is not the pass reading in the research plan.
 
 **The pass reading.** `python3 -B reading.py --log ~/paper-lab-record/data/forward_log.jsonl` applies [the research plan](docs/RESEARCH-PLAN.md): each rule is judged on its first 250 scored results and, if extended, its first 500. Before that it prints only counts. It reads the log and changes nothing.
+
+**The paper accounts.** `python3 -B paper.py --log ~/paper-lab-record/data/forward_log.jsonl` keeps one pretend account per rule as [the locked settings](docs/PAPER-ACCOUNT.md) say. It saves nothing and places no order. Before a rule's reading it prints only counts of orders and days without one. When figures are due it shows them only with `--plan-in-force`, your statement that recording had not ended and the research plan had not lapsed.
