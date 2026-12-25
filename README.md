@@ -96,9 +96,22 @@ The commands are an example with made-up closes; the test suite runs them as wri
 
 One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml), keeps a compressed copy, checks it, logs at most one forecast, scores the forecasts whose outcome is out and writes `status-<year>-W<week>.md` (rows, missed days, errors; no score). Running it twice is safe. It shows a Mac notification when a check fails, a forecast is refused, a day is missed or a past rate changed.
 
-- A forecast for day D is refused after 12:00 UTC on the next ECB day. A day with no forecast goes in `missed.jsonl` and is never filled in later. A Mac that was off reports it at its next run.
+- A forecast for day D is refused after 12:00 UTC on the next ECB day. A day with no forecast goes in `missed.jsonl` and is never filled in later. A Mac that was off reports it at its next run. Days are listed only after a downloaded file confirms today's date, so a clock set ahead lists no future day. A clock wrong by hours, or ahead over a weekend, can still list a day early.
 - ECB days are weekdays except 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December. An extra closing day would show up as a failed check.
-- `head.json` holds the log's row count and last hash. Do not edit the folder by hand; a run refuses a log that no longer matches.
+- `head.json` holds the log's row count and last hash, and the hash of `rates.json`. Do not edit the folder by hand; a run refuses files that no longer match.
+- A notification that could not be shown is tried once more at the next run.
+- The status file cannot show a folder that cannot be created or a program that cannot start (only the notification does), and days missed while the Mac was offline appear only at the next good run.
+
+**Repair a half-written line.** A power cut during a write can leave the log ending in part of a line, and every run then refuses it. In the data folder, keep a copy, then drop only the unfinished end:
+
+```bash
+cp forward_log.jsonl forward_log.broken
+python3 -B -c 'import pathlib; p = pathlib.Path("forward_log.jsonl"); b = p.read_bytes(); p.write_bytes(b[:b.rfind(bytes([10])) + 1])'
+```
+
+The next run logs that day again if it is still in time, or lists it as missed. If a run still refuses the log, stop and keep both files.
+
+**If `rates.json` does not match.** A run refuses when `rates.json` was changed or removed. Put back an earlier copy from a backup (Time Machine, for example); the run accepts it only if its hash is the one `head.json` holds, which `shasum -a 256 rates.json` shows. Without such a copy, stop the timer, keep the whole folder and get a reviewed fix. Do not edit `head.json`, and do not start a new log to get past it.
 
 **Dry week.** Run it by hand into a throwaway folder, on five ECB days, after 10:00 Denver (the rate is out by then):
 
