@@ -1,0 +1,156 @@
+"""Obligations of the history test. Every rate here is made up."""
+
+import json
+import math
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+import history_test as t
+import hygiene as h
+
+ROOT = Path(__file__).resolve().parent
+
+
+def series(n, start=date(2016, 1, 4)):
+    days, closes, d = [], [], start
+    while len(days) < n:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+            closes.append(round(1.1 + math.sin(len(days) * 0.7) / 20 + len(days) % 3 / 500, 6))
+        d += timedelta(1)
+    return days, closes
+
+
+def xml(days, closes):
+    body = "".join(f'<Cube time="{d}"><Cube currency="USD" rate="{c}"/></Cube>'
+                   for d, c in reversed(list(zip(days, closes))))
+    return ('<e:Envelope xmlns:e="x" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">'
+            f"<Cube>{body}</Cube></e:Envelope>").encode()
+
+
+class Rules(unittest.TestCase):
+    def test_momentum_follows_the_five_session_move_and_reversal_mirrors_it(self):
+        up, flat, down = [1, 9, 9, 9, 9, 2], [1, 9, 9, 9, 9, 1], [2, 9, 9, 9, 9, 1]
+        self.assertEqual([t.momentum(x) for x in (up, flat, down)], [0.55, 0.45, 0.45])
+        self.assertEqual([t.reversal(x) for x in (up, flat, down)], [0.45, 0.55, 0.55])
+
+    def test_how_often_it_has_risen_counts_only_known_outcomes(self):
+        # outcomes compare each close with the one before, from the third close on
+        self.assertEqual(t.base_rate([1, 2]), 0.5)
+        self.assertEqual(t.base_rate([5, 1, 2, 3, 2]), (1 + 2) / (2 + 3))
+
+    def test_the_online_rule_is_the_daily_records_rule(self):
+        import forward
+        closes = series(400)[1]
+        self.assertEqual(t.online(closes), forward.suggest(closes[-260:]))
+
+
+class Timing(unittest.TestCase):
+    def test_each_forecast_is_judged_from_the_next_day_to_the_one_after(self):
+        days, closes = series(300)
+        rows = t.walk(days, closes)
+        self.assertEqual((rows[0]["day"], rows[0]["outcome_day"]), (days[259], days[261]))
+        self.assertEqual(rows[-1]["outcome_day"], days[-1])
+        for i, r in enumerate(rows, 259):
+            self.assertEqual(r["outcome"], int(closes[i + 2] > closes[i + 1]))
+
+    def test_no_forecast_changes_when_later_rates_change(self):
+        days, closes = series(320)
+        for cut in (259, 280, 310):
+            self.assertFalse(t.looks_ahead(t.walk, days, closes, cut), cut)
+
+    def test_a_planted_look_ahead_is_caught(self):
+        days, closes = series(320)
+
+        def peeking(d, c):
+            return t.walk(d, c, visible=lambda seq, i: seq[:i + 3])
+
+        self.assertTrue(t.looks_ahead(peeking, days, closes, 280))
+
+
+def rows_with(p, outcomes):
+    return [dict(day=str(i), outcome=y, p={n: p.get(n, 0.5) for n in t.RULES})
+            for i, y in enumerate(outcomes)]
+
+
+class Reading(unittest.TestCase):
+    def test_the_pass_mark_is_corrected_for_all_ten_comparisons(self):
+        self.assertEqual(len(t.RULES) + len(t.PAIRS), 10)
+        self.assertAlmostEqual(t.ALPHA, 0.005)
+
+    def test_a_rule_beats_only_below_the_coin_and_below_the_rise_frequency(self):
+        always = [1] * 40
+        result = t.compare(rows_with({"momentum-v1": 0.7, "base-rate-v1": 0.6}, always), 200)
+        self.assertEqual(t.verdict(result, "momentum-v1"), "beats")
+        self.assertEqual(t.verdict(result, "base-rate-v1"), "beats")
+        self.assertEqual(t.verdict(result, "reversal-v1"), "no result")
+        behind = t.compare(rows_with({"momentum-v1": 0.55, "base-rate-v1": 0.6}, always), 200)
+        self.assertEqual(t.verdict(behind, "momentum-v1"), "no result")
+
+    def test_a_rule_that_wins_in_one_half_only_does_not_beat(self):
+        outcomes = [1] * 400 + ([0] * 8 + [1] * 17) * 16  # second half slightly behind the coin
+        result = t.compare(rows_with({"momentum-v1": 0.9}, outcomes), 500)
+        coin = result["coin"]["momentum-v1"]
+        self.assertLess(coin["interval"][1], 0)  # the whole period alone would pass
+        self.assertGreater(coin["second"], 0)
+        self.assertEqual(t.verdict(result, "momentum-v1"), "no result")
+
+    def test_only_momentum_or_reversal_can_be_dropped_and_only_when_worse(self):
+        result = t.compare(rows_with({n: 0.3 for n in t.RULES}, [1] * 40), 200)
+        self.assertEqual(t.verdict(result, "online-v1"), "worse")
+        self.assertEqual(t.dropped(result), ["momentum-v1", "reversal-v1"])
+        fine = t.compare(rows_with({}, [1, 0] * 20), 200)
+        self.assertEqual(t.dropped(fine), [])
+
+    def test_the_final_part_starts_in_2019_and_shares_no_outcome_with_the_earlier(self):
+        days, closes = series(900)
+        earlier, final = t.split(t.walk(days, closes))
+        self.assertLess(earlier[-1]["outcome_day"], "2019-01-01")
+        self.assertGreaterEqual(final[0]["day"], "2019-01-01")
+        self.assertLess(final[0]["day"], "2019-01-05")
+
+
+class Once(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        days, closes = series(1100)
+        (self.dir / "h.xml").write_bytes(xml(days, closes))
+        self.ledger = self.dir / "trials.jsonl"
+        self.ledger.write_text((ROOT / "trials.jsonl").read_text())
+        self.out = self.dir / "result.md"
+
+    def go(self):
+        return t.run(self.dir / "h.xml", "2026-12-24", self.out, self.ledger, boots=100)
+
+    def test_one_run_writes_the_result_and_one_ledger_row_per_rule(self):
+        before = h.trial_count(self.ledger)
+        self.go()
+        rows = h.read_trials(self.ledger)[before:]
+        self.assertEqual([r["arm"] for r in rows], list(t.RULES))
+        self.assertEqual([r["trial"] for r in rows], list(range(before + 1, before + 5)))
+        self.assertTrue(all(r["data"].startswith("ecb-eurusd-") for r in rows))
+        text = self.out.read_text()
+        for needed in ("SHA-256", "2026-12-24", "Source: ECB statistics", "scored once"):
+            self.assertIn(needed, text)
+
+    def test_it_cannot_be_scored_twice_even_if_the_result_file_is_removed(self):
+        self.go()
+        with self.assertRaisesRegex(ValueError, "once"):
+            self.go()
+        self.out.unlink()
+        with self.assertRaisesRegex(ValueError, "once"):
+            self.go()
+
+
+class Registered(unittest.TestCase):
+    def test_every_rule_is_in_the_trial_ledger(self):
+        arms = {r["arm"] for r in h.read_trials(ROOT / "trials.jsonl")}
+        self.assertLessEqual(set(t.RULES), arms)
+
+
+if __name__ == "__main__":
+    unittest.main()

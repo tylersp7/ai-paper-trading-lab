@@ -45,7 +45,8 @@ Recommended first fetch for phase 2, if any: a French series. FRED's terms bar s
 ## Pre-registered criteria (fixed before the first forward row)
 
 - **One series.** The ECB euro/dollar reference rate, named before row 1; it is recorded in the log's first note. No later change.
-- **One forecaster per frozen rule.** The online rule as committed at the head that adds this plan. Any change to a threshold, lookback or rule is a new trial in `trials.jsonl` and a new forecaster name, and its forward count restarts at zero.
+- **Changed 2026-12-24, before the first real row and before any real rate was seen:** four frozen rules are recorded, listed under "History test and four rules". Each is its own forecaster with its own count.
+- *Previous wording (2026-12-19), kept for the record:* **One forecaster per frozen rule.** The online rule as committed at the head that adds this plan. Any change to a threshold, lookback or rule is a new trial in `trials.jsonl` and a new forecaster name, and its forward count restarts at zero.
 - **Minimum before any reading:** 250 resolved forward forecasts **for one series and one forecaster name**; counts never pool across series or rule versions. Below that `forward.py score` says "too few" and nobody quotes the number.
 - **Success of H1:** at 250 or more, the 95% block-bootstrap interval for (model Brier − 0.25) lies wholly below zero, and both halves of the log (first and second 125) have the same sign.
 - **Extend once:** if the interval includes zero at 250, continue to 500. If it still includes zero, stop the forecast line and record a negative result.
@@ -60,3 +61,36 @@ Recommended first fetch for phase 2, if any: a French series. FRED's terms bar s
 - **Sample size (my computation, unverified):** a Brier gap of 0.005 against a per-forecast spread near 0.1 needs about 1,600 forecasts; 250 can only expose a large gap (about 0.013). A pass at 250 is therefore weak, and a null at 250 does not prove the rule is useless.
 - **Known gaps in the simulator:** no dividends, taxes, slippage, bid-ask spread or interest on cash; fills at the next close; fractional units.
 - **Other risks:** the market regime can change; the ECB can revise a past rate (the script reports it and keeps the first value it saw); deleting the last log line is not detectable by the chain alone, so `daily.py` keeps the row count and last hash in a second file (it catches accidents, not a deliberate edit of both); the existing 30-bar numbers must never be quoted as evidence.
+
+## History test and four rules (written 2026-12-24, before any real rate was seen)
+
+### The rules
+
+All four give the probability that the close on D+2 is above the close on D+1, using closes up to day D. None is tuned.
+
+| Name | Rule | Where it comes from |
+| --- | --- | --- |
+| `online-v1` | The online rule, unchanged, on the last 260 closes (the live forecaster `online`) | `evaluate.py`, `forward.suggest` |
+| `momentum-v1` | 0.55 if close D is above the close five sessions earlier, else 0.45 (a tie is 0.45) | The `trend` rule in `evaluate.py`; it gives no probability, so the lab's own thresholds 0.55 and 0.45 are used. This is a choice made here |
+| `reversal-v1` | The mirror: 0.45 where momentum says 0.55, else 0.55 | No earlier definition found; the simplest one |
+| `base-rate-v1` | How often it has risen so far: (1 + rises) / (2 + known outcomes), from the first rate in the file | The running rise estimate in `docs/FORECAST-COMPARISON.md` |
+
+### History test (`history_test.py`)
+
+- **Data.** The ECB euro/dollar history file, one download, its date and SHA-256 written with the result. The file is not committed.
+- **Walk.** Day by day, with the timing of the daily record. Each rule sees only closes up to day D. The first 260 closes are warm-up for all four, so they are scored on the same days.
+- **Split.** By date. Forecast days from 2019-01-01 are the final part, scored once. Earlier forecasts whose outcome falls before 2019-01-01 are reported for description only and decide nothing.
+- **Main score.** Mean Brier score (lower is better).
+- **Comparisons.** Each rule's Brier score minus 0.25 (a coin), and all six pairs of rules on the same days, which includes each rule minus `base-rate-v1`: ten in all.
+- **Pass mark.** Block bootstrap (blocks of 5, 10,000 resamples), at 99.5% for each comparison: 5% split across the ten (Bonferroni).
+- **A rule beats** only if, on the final part, (rule − 0.25) has its whole interval below zero with both halves negative, and, for the three rules other than `base-rate-v1`, the same holds for (rule − base rate).
+- **A rule is dropped from the live record** only if it is `momentum-v1` or `reversal-v1` and the whole interval of (rule − 0.25) is above zero on the final part. `online-v1` (already registered) and `base-rate-v1` (the benchmark) stay. A rule with no result stays.
+- **Weaker than live.** These rules were chosen by someone who knows roughly how markets have behaved, and history can be tried again. A history win does not make a live count shorter or a live pass easier.
+- The test is run once. It refuses a second run. Nobody changes a rule, the split or the pass mark after seeing the result.
+
+### Live counting
+
+- Each recorded rule has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
+- The same corrected pass mark applies: ten comparisons at 99.5% each, with the pairs taken on days both rules forecast. The 95% interval that `forward.py score` prints is not the pass mark.
+- The 250, extend-to-500, stop and time-box rules above are otherwise unchanged.
+

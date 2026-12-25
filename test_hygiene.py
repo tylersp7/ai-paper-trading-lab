@@ -272,7 +272,7 @@ class TrialLedger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = self.ledger_with_extras(d)
             out = h.report(path)
-            n = len(h.fixture_trials())
+            n = h.trial_count()  # the committed ledger holds more than the fixture grid
             self.assertIn(f"{n + 2} trials recorded", out)
             self.assertIn(f"1 of {n + 2} trials", out)
             self.assertNotIn(f"1 of {n} trials", out)
@@ -298,7 +298,7 @@ class TrialLedger(unittest.TestCase):
 
     def test_report_lists_the_count(self):
         out = h.report()
-        self.assertIn(f"{len(h.fixture_trials())} trials", out)
+        self.assertIn(f"{h.trial_count()} trials", out)
         self.assertIn("Simulation only", out)
 
 
