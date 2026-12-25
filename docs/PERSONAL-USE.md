@@ -4,7 +4,7 @@ Plain-English assessment, 2026-12-19. **This is not investment advice and makes 
 
 ## Where it stands today
 
-**No. There is no evidence to rely on.** The lab replays 30 invented price bars. That replay comes from no real market, so it says nothing about how any rule would do with real money. The daily recorder reads a real public rate, but it has no resolved result yet. The forward log has **0 resolved forecasts**. On the invented path the learning rule trailed a plain two-thirds allocation even with zero fees. That tells us the code works and the question is hard. It does not tell us anything about markets.
+**No. There is no evidence to rely on.** The lab replays 30 invented price bars. That replay comes from no real market, so it says nothing about how any rule would do with real money. A [history test](HISTORY-TEST.md) of four frozen rules on past euro/dollar rates passed none of them, and one scored worse than a coin. The daily recorder reads a real public rate, but it has no resolved result yet. The forward log has **0 resolved forecasts**. On the invented path the learning rule trailed a plain two-thirds allocation even with zero fees. That tells us the code works and the question is hard. It does not tell us anything about markets.
 
 ## What "rely on it" would have to mean
 

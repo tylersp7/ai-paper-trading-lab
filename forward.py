@@ -256,25 +256,32 @@ def _score_rows(rows, series, forecaster, include_demo):
     mine = [r for r in rows if r["kind"] == "forecast"
             and (include_demo or not r["demo"])
             and r["series"] == series and r["forecaster"] == forecaster]
-    closed = [dict(probability_up=r["p_up"], outcome=done[r["id"]]["outcome"],
-                   confidence=max(r["p_up"], 1 - r["p_up"]))
-              for r in mine if r["id"] in done]
-    b = h.brier_report(closed)
-    diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in closed]
+    mine_by_id = {r["id"]: r for r in mine}
+    # In the order the outcomes were written, so a late one cannot move an earlier reading.
+    closed = [dict(probability_up=mine_by_id[i]["p_up"], outcome=r["outcome"],
+                   confidence=max(mine_by_id[i]["p_up"], 1 - mine_by_id[i]["p_up"]))
+              for i, r in done.items() if i in mine_by_id]
+    used = closed
+    if len(closed) >= MIN_RESOLVED:  # judged at 250 and at 500, never between
+        used = closed[:MIN_RESOLVED * (2 if len(closed) >= 2 * MIN_RESOLVED else 1)]
+    b = h.brier_report(used)
+    diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in used]
     out = dict(series=series, forecaster=forecaster, resolved=len(closed),
                unresolved=len(mine) - len(closed), brier=b["brier"],
                baseline_brier=0.25 if closed else None, skill=b["skill"], report=b,
                needed=MIN_RESOLVED, enough=len(closed) >= MIN_RESOLVED,
                interval=h.block_bootstrap_ci(diffs, 5, seed=1) if len(diffs) >= 10 else None)
+    if out["enough"]:
+        out["read_at"] = len(used)
     if not closed:
         out["verdict"] = "no resolved forecasts: nothing to score"
     elif not out["enough"]:
         out["verdict"] = (f"too few resolved forecasts ({len(closed)} of {MIN_RESOLVED}) "
                           "to read anything into the score")
     else:
-        out["verdict"] = ("enough forecasts to compare the interval with zero, as pre-registered; "
-                          "a result is evidence about this series and forecaster only, "
-                          "never advice")
+        out["verdict"] = ("scored against the coin only, at 95%: not the pass reading in "
+                          "docs/RESEARCH-PLAN.md. Evidence about this series and forecaster "
+                          "only, never advice")
     return out
 
 
@@ -346,6 +353,9 @@ def _cli(argv, now=None):
             out = list(score_all(a.log).values()) or [score(a.log)]
         for z in out:
             z.pop("report")
+            if not z["enough"]:  # nobody reads a score before the minimum
+                for key in ("brier", "baseline_brier", "skill", "interval"):
+                    z.pop(key)
     elif a.cmd == "verify":
         out = verify(a.log) or "ok: chain and clock order intact"
     else:

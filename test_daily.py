@@ -15,6 +15,7 @@ from unittest import mock
 
 import daily
 import forward
+import history_test
 
 HERE = Path(__file__).resolve().parent
 
@@ -58,12 +59,20 @@ class Base(unittest.TestCase):
             return data if data is not None else history(newest, **kw)
         return daily.run(self.dir, fetch=fetch, clock=lambda: when, notify=self.notes.append)
 
-    def rows(self, kind="forecast"):
-        return [r for r in forward.read(self.dir / "forward_log.jsonl") if r["kind"] == kind]
+    def rows(self, kind="forecast", rule="online"):
+        """The rows of one rule."""
+        every = forward.read(self.dir / "forward_log.jsonl")
+        mine = {r["id"] for r in every if r["kind"] == "forecast" and r["forecaster"] == rule}
+        return [r for r in every if r["kind"] == kind
+                and (r["id"] if kind == "forecast" else r["forecast"]) in mine]
 
-    def missed(self):
-        path = self.dir / "missed.jsonl"
-        return [json.loads(x)["day"] for x in path.read_text().splitlines()] if path.exists() else []
+    def lines(self, name):
+        path = self.dir / name
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+    def missed(self, rule="online"):
+        return [x["day"] for x in self.lines("missed.jsonl")
+                if x.get("forecaster", "online") == rule]
 
     def log_bytes(self):
         return (self.dir / "forward_log.jsonl").read_bytes()
@@ -91,7 +100,7 @@ class NormalDay(Base):
         last = forward.read(self.dir / "forward_log.jsonl")[-1]
         head = self.head()
         self.assertEqual((head["start"], head["rows"], head["last_hash"]),
-                         ("2026-12-22", 1, last["hash"]))
+                         ("2026-12-22", 3, last["hash"]))
         self.assertEqual(self.notes, [])
 
     def test_probability_comes_from_the_last_260_closes(self):
@@ -145,10 +154,11 @@ class NormalDay(Base):
             self.run_at(utc(day, 17), day)
         text = next(self.dir.glob("status-*.md")).read_text()
         # The whole file is pinned: any added line could show a score under any label.
+        each = "forecasts 3, scored 1 of 250, open 2, missed days 0\n"
         self.assertEqual(text, "# Paper Lab status, week 2026-W52\n\n"
                          "Source: ECB statistics.\nUpdated 2026-12-23T17:00:00Z.\n\n"
-                         "- forecasts: 3\n- scored: 1 of 250\n- open: 2\n"
-                         "- missed days: 0\n\nErrors this week: 0\n")
+                         f"- online: {each}- reversal-v1: {each}- base-rate-v1: {each}"
+                         "\nErrors this week: 0\n")
 
 
 class RepeatRun(Base):
@@ -296,7 +306,7 @@ class BrokenFiles(Base):
         (self.dir / "forward_log.jsonl").write_bytes(kept)
         self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 1)
         self.assertEqual(self.log_bytes(), kept)
-        self.assertEqual(self.head()["rows"], 2)
+        self.assertEqual(self.head()["rows"], 6)
         self.assertTrue(self.notes)
 
     def test_an_edited_line_is_caught_even_on_a_run_with_nothing_to_append(self):
@@ -326,7 +336,7 @@ class BrokenFiles(Base):
         with mock.patch.object(daily, "write_atomic", crash):
             self.run_at(utc("2026-12-22", 17), "2026-12-22")
         self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
-        self.assertEqual((len(self.rows()), self.head()["rows"]), (2, 2))
+        self.assertEqual((len(self.rows()), self.head()["rows"]), (2, 6))
 
 
 class NoNetwork(Base):
@@ -392,7 +402,7 @@ class FailingErrorFile(Base):
             self.assertEqual(self.revised_run(), 1)
         self.assertTrue(any("changed" in n for n in self.notes))
         self.assertEqual(len(self.rows()), 2)
-        self.assertIn("forecasts: 2", self.status())
+        self.assertIn("online: forecasts 2,", self.status())
         self.assertEqual(self.revised_run(19), 1)
         self.assertIn("changed", self.status())
         self.assertEqual(self.revised_run(20), 0)
@@ -565,7 +575,8 @@ class HeldAndFaultGuards(Base):
 
     def test_a_damaged_held_file_is_ignored(self):
         job = self.job()
-        for content, kept in (("{not json", []), ("5", []), ('[1, "x", null]', ["x"])):
+        for content, kept in (("{not json", []), ("5", []), ('[1, "x", null]', ["x"]),
+                              ("[" * 100_000, [])):
             with self.subTest(content=content):
                 job.pending.write_text(content)
                 self.assertEqual(job.held(), kept)
@@ -663,6 +674,191 @@ class WrongClockAndBadFiles(Base):
         self.assertEqual(len(self.rows()), 2)
 
 
+def breaks(rule):
+    """The recorder's probability function, failing for one rule."""
+    real = daily.probability
+
+    def fake(name, closes):
+        if name == rule:
+            raise ValueError("boom")
+        return real(name, closes)
+    return mock.patch.object(daily, "probability", fake)
+
+
+class ThreeRules(Base):
+    NAMES = ("online", "reversal-v1", "base-rate-v1")
+
+    def test_one_row_for_each_rule_from_the_same_rates_and_the_same_moment(self):
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        rows = self.lines("forward_log.jsonl")
+        self.assertEqual([r["forecaster"] for r in rows], list(self.NAMES))
+        same = {(r["series"], r["as_of"], r["reference_date"], r["resolves_on"],
+                 r["prior_close"], r["logged_at"]) for r in rows}
+        self.assertEqual(len(same), 1)
+
+    def test_each_rule_is_the_one_the_history_test_scored(self):
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        rates = daily.parse(history("2026-12-22"))
+        closes = [rates[d] for d in sorted(rates)]
+        # The base rate counts from the first rate in the file, not the last 260.
+        self.assertNotEqual(history_test.base_rate(closes), history_test.base_rate(closes[-260:]))
+        self.assertEqual({r["forecaster"]: r["p_up"] for r in self.lines("forward_log.jsonl")},
+                         {"online": forward.suggest(closes[-260:]),
+                          "reversal-v1": history_test.reversal(closes),
+                          "base-rate-v1": history_test.base_rate(closes)})
+
+    def test_one_failing_rule_loses_nothing_and_is_tried_again(self):
+        for broken in self.NAMES:
+            with self.subTest(broken=broken):
+                self.setUp()
+                with breaks(broken):
+                    self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+                before = self.log_bytes()
+                others = [x for x in self.NAMES if x != broken]
+                self.assertEqual([r["forecaster"] for r in self.lines("forward_log.jsonl")], others)
+                self.assertTrue(any(broken in n and "boom" in n for n in self.notes))
+                self.assertEqual(self.head()["rows"], 2)
+                self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+                self.assertTrue(self.log_bytes().startswith(before))
+                self.assertEqual([r["forecaster"] for r in self.lines("forward_log.jsonl")],
+                                 others + [broken])
+
+    def test_a_rule_that_never_logged_its_day_is_marked_missed_and_no_other(self):
+        with breaks("reversal-v1"):
+            self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.run_at(utc("2026-12-23", 17), "2026-12-23")
+        self.run_at(utc("2026-12-23", 19), "2026-12-23")
+        self.assertEqual([self.missed(x) for x in self.NAMES], [[], ["2026-12-22"], []])
+        text = next(self.dir.glob("status-*.md")).read_text()
+        self.assertIn("reversal-v1: forecasts 1, scored 0 of 250, open 1, missed days 1: "
+                      "2026-12-22", text)
+        for name in ("online", "base-rate-v1"):
+            self.assertIn(f"{name}: forecasts 2, scored 0 of 250, open 2, missed days 0\n", text)
+
+    def test_a_day_nobody_logged_is_one_notification_and_one_line_per_rule(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-23", 17), "2026-12-23")
+        self.assertEqual([self.missed(x) for x in self.NAMES], [["2026-12-22"]] * 3)
+        (note,) = [n for n in self.notes if "missed" in n]
+        for name in self.NAMES:
+            self.assertIn(name, note)
+
+    def test_a_score_that_cannot_be_taken_for_one_rule_does_not_stop_the_others(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        real = forward.resolve
+
+        def fail_first(path, forecast_id, *a, **kw):
+            if forecast_id == 1:
+                raise OSError("disk")
+            return real(path, forecast_id, *a, **kw)
+
+        with mock.patch.object(forward, "resolve", fail_first):
+            self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 1)
+        self.assertEqual([len(self.rows("resolution", x)) for x in self.NAMES], [0, 1, 1])
+        self.assertTrue(any("online" in n and "disk" in n for n in self.notes))
+
+    def test_a_row_cut_by_a_full_disk_is_not_remembered_and_the_repair_works(self):
+        for cut in self.NAMES:
+            with self.subTest(cut=cut):
+                self.setUp()
+                self.run_at(utc("2026-12-21", 17), "2026-12-21")
+                before = self.log_bytes()
+                real = forward.predict
+
+                def full(path, *a, **kw):
+                    real(path, *a, **kw)
+                    if a[5] == cut:  # the row lands without its newline
+                        Path(path).write_bytes(Path(path).read_bytes()[:-1])
+                        raise OSError(28, "No space left")
+
+                with mock.patch.object(forward, "predict", full):
+                    self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+                log = self.log_bytes()
+                self.assertFalse(log.endswith(b"\n"))
+                # The repair the README documents: drop only the unfinished end.
+                kept = log[:log.rfind(b"\n") + 1]
+                (self.dir / "forward_log.jsonl").write_bytes(kept)
+                self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+                self.assertTrue(self.log_bytes().startswith(kept))
+                self.assertTrue(kept.startswith(before))
+                self.assertEqual([len(self.rows(rule=x)) for x in self.NAMES], [2, 2, 2])
+                self.assertEqual(forward.verify(self.dir / "forward_log.jsonl"), [])
+
+    def test_a_rate_that_never_appeared_is_reported_for_every_forecast_waiting_on_it(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        keys = [k for k in sorted(daily.parse(history("2026-12-23")), reverse=True)
+                if k != "2026-12-22"]
+        self.notes.clear()
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), data=history("2026-12-23", order=keys)), 1)
+        self.assertIn("cannot score forecast 1 (online), 2 (reversal-v1), 3 (base-rate-v1): "
+                      "a rate is absent", self.notes)
+        self.assertEqual([self.rows("resolution", x) for x in self.NAMES], [[], [], []])
+
+    def test_a_row_of_another_rule_in_the_log_is_left_alone(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        forward.predict(self.dir / "forward_log.jsonl", daily.SERIES, 1.1, "2026-12-21",
+                        "2026-12-23", 0.55, "momentum-v1", now=utc("2026-12-21", 18),
+                        reference_date="2026-12-22")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 0)
+        self.assertEqual(self.rows("resolution", "momentum-v1"), [])
+        self.assertEqual(len(self.rows("resolution")), 1)
+
+    def test_a_rate_published_late_does_not_change_a_result_already_read(self):
+        def go(day, without=None):
+            keys = [k for k in sorted(daily.parse(history(day)), reverse=True) if k != without]
+            self.run_at(utc(day, 17), data=history(day, order=keys))
+
+        go("2026-12-14")
+        # The 15th is left out of the file, so the first forecast cannot be scored yet.
+        for day in ("2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"):
+            go(day, without="2026-12-15")
+        def read():
+            with mock.patch.object(forward, "MIN_RESOLVED", 3):
+                z = forward.score(self.dir / "forward_log.jsonl", series=daily.SERIES,
+                                  forecaster="online")
+            return z["resolved"], (z["read_at"], z["brier"])
+
+        scored, before = read()
+        self.assertEqual((scored, before[0]), (3, 3))
+        go("2026-12-23")  # the late rate arrives, and the oldest forecast is scored with it
+        scored, after = read()
+        self.assertEqual(scored, 5)
+        self.assertIn(1, [r["forecast"] for r in self.rows("resolution")])
+        self.assertEqual(after, before)
+
+    def old_folder(self):
+        """A folder as the one-rule recorder left it: online rows and unnamed missed days."""
+        with mock.patch.object(daily, "RULES", ("online",)):
+            self.run_at(utc("2026-12-18", 17), "2026-12-18")
+            self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        head = self.head()
+        head.pop("since", None)
+        (self.dir / "head.json").write_text(json.dumps(head))
+        (self.dir / "missed.jsonl").write_text('{"day": "2026-12-21", "reason": "old"}\n')
+
+    def test_an_older_folder_keeps_its_rows_and_the_new_rules_start_when_added(self):
+        self.old_folder()
+        before = self.log_bytes()
+        self.notes.clear()
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 0)
+        self.assertTrue(self.log_bytes().startswith(before))
+        self.assertEqual([self.missed(x) for x in self.NAMES], [["2026-12-21"], [], []])
+        self.assertEqual([len(self.rows(rule=x)) for x in self.NAMES], [3, 1, 1])
+        self.assertIn("online: forecasts 3, scored 1 of 250, open 2, missed days 1: 2026-12-21",
+                      next(self.dir.glob("status-*.md")).read_text())
+        self.run_at(utc("2026-12-28", 17), "2026-12-28")
+        self.assertEqual(self.missed("base-rate-v1"), ["2026-12-24"])
+
+    def test_adding_rules_with_the_clock_ahead_does_not_hide_their_missed_days(self):
+        self.old_folder()
+        self.run_at(utc("2027-01-22", 17), "2026-12-22")
+        self.run_at(utc("2026-12-22", 19), "2026-12-22")
+        self.run_at(utc("2026-12-28", 17), "2026-12-28")
+        self.assertEqual(self.missed("reversal-v1"), ["2026-12-23", "2026-12-24"])
+
+
 class LaunchAgent(unittest.TestCase):
     def test_weekdays_at_ten_and_noon_from_the_internal_disk_copy(self):
         raw = (HERE / "launchd" / "com.tylersp7.paperlab.daily.plist").read_bytes()
@@ -681,16 +877,18 @@ class LaunchAgent(unittest.TestCase):
             seen = Path(home) / "shown"
             fake = script.replace("/usr/bin/osascript", f'echo >> "{seen}"; true')
             app = Path(home) / "paper-lab-record" / "app"
-            for source, shown in ((None, True), ("import nothing_here", True),
-                                  ("if __name__ == '__main__':\n    raise SystemExit(1)", False)):
+            for source, shown, fails in (
+                    (None, True, True), ("import nothing_here", True, True),
+                    ("if __name__ == '__main__':\n    raise SystemExit(1)", False, True),
+                    ("", False, False)):
                 with self.subTest(source=source):
                     seen.unlink(missing_ok=True)
-                    if source:
+                    if source is not None:
                         app.mkdir(parents=True, exist_ok=True)
                         (app / "daily.py").write_text(source)
                     done = subprocess.run(["/bin/sh", "-c", fake], env={"HOME": home}, cwd="/")
                     self.assertEqual(seen.exists(), shown)
-                    self.assertNotEqual(done.returncode, 0)  # the program here exits 1 too
+                    self.assertEqual(done.returncode != 0, fails)
 
 
 if __name__ == "__main__":

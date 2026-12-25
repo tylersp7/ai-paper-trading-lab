@@ -1,7 +1,7 @@
-"""Record and score one paper forecast a day on the ECB euro/dollar reference rate.
+"""Record and score one paper forecast a day for each rule on the ECB euro/dollar rate.
 
 Source: ECB statistics. Standard library only, no AI, no broker, account, order or money.
-One run downloads the ECB history file, checks it, adds at most one forecast to the
+One run downloads the ECB history file, checks it, adds at most one forecast per rule to the
 hash-chained log, scores the forecasts whose outcome is published, and lists missed days.
 It never rewrites a logged line and never fills a missed day in later. Unix only.
 """
@@ -24,7 +24,8 @@ import forward
 URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml"
 NS = "{http://www.ecb.int/vocabulary/2002-08-01/eurofxref}"
 SERIES = "ECB EUR/USD reference rate"
-FORECASTER = "online"
+# The rules of the history test, except momentum-v1, which its result leaves out.
+RULES = ("online", "reversal-v1", "base-rate-v1")
 NOTE = "Source: ECB statistics"
 CLOSES = 260
 PUBLISHED = time(15, 30, tzinfo=timezone.utc)  # ECB posts about 16:00 CET (15:00 UTC or earlier)
@@ -182,6 +183,14 @@ def parse(data):
     return rates
 
 
+def probability(name, closes):
+    """One rule's probability, from every close up to day D, oldest first."""
+    if name == "online":
+        return forward.suggest(closes[-CLOSES:])
+    import history_test  # it imports this module, so only when it is needed
+    return history_test.RULES[name](closes)
+
+
 class Run:
     def __init__(self, folder, clock, notify):
         self.dir, self.clock, self.notify = Path(folder), clock, notify
@@ -273,33 +282,49 @@ class Run:
             if rows or any((self.dir / x).exists() for x in ("rates.json", "missed.jsonl")):
                 raise ValueError("head.json is missing but the log or its files are not empty")
             start = expected_day(self.clock()).isoformat()
-            _write_json(self.head, dict(start=start, rows=0, last_hash=forward.GENESIS))
+            _write_json(self.head, dict(start=start, since={}, rows=0, last_hash=forward.GENESIS))
         head = json.loads(self.head.read_text())
         n = head["rows"]
         if len(rows) < n or (n and rows[n - 1]["hash"] != head["last_hash"]):
             raise ValueError("log lines were removed or replaced: head.json remembers "
                              f"{n} rows and the log no longer matches")
+        if "since" not in head:  # a folder from when only the online rule was recorded
+            today = expected_day(self.clock()).isoformat()
+            head["since"] = {x: today for x in RULES if x != "online"}
+            _write_json(self.head, head)
 
     def save_head(self):
+        """Never remember a log that does not verify: the documented repair trims its end."""
+        bad = forward.verify(self.log)
+        if bad:
+            raise ValueError("log fails verification, head.json not updated: " + "; ".join(bad))
         head, rows = json.loads(self.head.read_text()), forward.read(self.log)
         head.update(rows=len(rows), last_hash=rows[-1]["hash"] if rows else forward.GENESIS)
         _write_json(self.head, head)
 
     def forecasts(self):
         return [r for r in forward.read(self.log) if r["kind"] == "forecast"
-                and r["series"] == SERIES and r["forecaster"] == FORECASTER and not r["demo"]]
+                and r["series"] == SERIES and r["forecaster"] in RULES and not r["demo"]]
 
     def list_missed(self):
-        """A day is missed once it is too late. Call only after the file confirmed the date."""
+        """A rule's day is missed once it is too late. Call only after the file confirmed
+        the date."""
         now = self.clock()
-        d = date.fromisoformat(json.loads(self.head.read_text())["start"])
-        have = {r["as_of"] for r in self.forecasts()}
-        have |= {x["day"] for x in _read_lines(self.dir / "missed.jsonl")}
+        head = json.loads(self.head.read_text())
+        starts = {x: head["since"].get(x, head["start"]) for x in RULES}
+        have = {(r["forecaster"], r["as_of"]) for r in self.forecasts()}
+        have |= {(x.get("forecaster", "online"), x["day"])
+                 for x in _read_lines(self.dir / "missed.jsonl")}
+        d = date.fromisoformat(min(starts.values()))
         while now >= deadline(d):
-            if d.isoformat() not in have:
+            day = d.isoformat()
+            names = [x for x in RULES if starts[x] <= day and (x, day) not in have]
+            if names:
                 reason = "no forecast was logged before 12:00 UTC on the next ECB day"
-                _add_line(self.dir / "missed.jsonl", dict(day=d.isoformat(), reason=reason))
-                self.problem(f"missed day {d}: {reason}")
+                for name in names:
+                    _add_line(self.dir / "missed.jsonl",
+                              dict(day=day, forecaster=name, reason=reason))
+                self.problem(f"missed day {d} for {', '.join(names)}: {reason}")
             d = _step(d, 1)
 
     def keep_rates(self, data):
@@ -340,6 +365,7 @@ class Run:
         head = json.loads(self.head.read_text())
         head["rates"] = [current, sha(new)]
         head["start"] = min(head["start"], want)  # never later than a date the file confirms
+        head["since"] = {k: min(v, want) for k, v in head["since"].items()}
         _write_json(self.head, head)
         write_atomic(path, new)
         head["rates"] = [head["rates"][1]]  # the old file is no longer acceptable
@@ -347,31 +373,44 @@ class Run:
         return first
 
     def forecast(self, rates):
+        """Every rule that has no row yet for today, from the same rates and the same moment.
+        A rule that fails is reported and costs no other rule its row."""
         now = self.clock()
         d = expected_day(now)
-        if any(r["as_of"] == d.isoformat() for r in self.forecasts()):
+        have = {r["forecaster"] for r in self.forecasts() if r["as_of"] == d.isoformat()}
+        todo = [x for x in RULES if x not in have]
+        if not todo:
             return
         if now >= deadline(d):
             self.problem(f"refused: too late to forecast {d}")
             return
-        days = sorted(x for x in rates if x <= d.isoformat())[-CLOSES:]
-        closes = [rates[x] for x in days]
+        closes = [rates[x] for x in sorted(rates) if x <= d.isoformat()]
         ref = _step(d, 1)
-        forward.predict(self.log, SERIES, closes[-1], d.isoformat(), _step(ref, 1).isoformat(),
-                        forward.suggest(closes), FORECASTER, now=now,
-                        reference_date=ref.isoformat(), note=NOTE)
+        for name in todo:
+            try:
+                forward.predict(self.log, SERIES, closes[-1], d.isoformat(),
+                                _step(ref, 1).isoformat(), probability(name, closes), name,
+                                now=now, reference_date=ref.isoformat(), note=NOTE)
+            except Exception as err:
+                self.problem(f"no {name} forecast for {d}: {err}")
 
     def resolve(self, rates):
         done = {r["forecast"] for r in forward.read(self.log) if r["kind"] == "resolution"}
         newest = expected_day(self.clock()).isoformat()
+        absent = []
         for r in self.forecasts():
             if r["id"] in done or r["resolves_on"] > newest:
                 continue
             ref, end = rates.get(r["reference_date"]), rates.get(r["resolves_on"])
             if ref is None or end is None:
-                self.problem(f"cannot score forecast {r['id']}: a rate is absent")
+                absent.append(f"{r['id']} ({r['forecaster']})")
                 continue
-            forward.resolve(self.log, r["id"], end, now=self.clock(), reference_close=ref)
+            try:
+                forward.resolve(self.log, r["id"], end, now=self.clock(), reference_close=ref)
+            except Exception as err:
+                self.problem(f"cannot score forecast {r['id']} ({r['forecaster']}): {err}")
+        if absent:
+            self.problem(f"cannot score forecast {', '.join(absent)}: a rate is absent")
 
     def status(self):
         """Counts and errors only. No score is shown here before the 250 minimum."""
@@ -379,15 +418,17 @@ class Run:
         year, week, _ = now.isocalendar()
         lines = [f"# Paper Lab status, week {year}-W{week:02d}", "", NOTE + ".",
                  f"Updated {now.strftime(forward.STAMP)}.", ""]
-        try:
-            z = forward.score(self.log, series=SERIES, forecaster=FORECASTER)
-            lines += [f"- forecasts: {z['resolved'] + z['unresolved']}",
-                      f"- scored: {z['resolved']} of {z['needed']}",
-                      f"- open: {z['unresolved']}"]
-        except (ValueError, KeyError) as err:
-            lines.append(f"- log cannot be counted: {err}")
-        missed = [x["day"] for x in _read_lines(self.dir / "missed.jsonl")]
-        lines.append(f"- missed days: {len(missed)}" + (": " + ", ".join(missed) if missed else ""))
+        missed = _read_lines(self.dir / "missed.jsonl")
+        for name in RULES:
+            try:
+                z = forward.score(self.log, series=SERIES, forecaster=name)
+                counts = (f"forecasts {z['resolved'] + z['unresolved']}, scored {z['resolved']} "
+                          f"of {z['needed']}, open {z['unresolved']}")
+            except (ValueError, KeyError) as err:
+                counts = f"log cannot be counted: {err}"
+            gaps = [x["day"] for x in missed if x.get("forecaster", "online") == name]
+            lines.append(f"- {name}: {counts}, missed days {len(gaps)}"
+                         + (": " + ", ".join(gaps) if gaps else ""))
         entries, damaged = _read_errors(self.dir / "errors.jsonl")
         errors = [(at, text) for when, at, text in entries
                   if when.isocalendar()[:2] == (year, week)]

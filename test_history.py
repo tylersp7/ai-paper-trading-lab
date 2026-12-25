@@ -4,11 +4,14 @@ import inspect
 import json
 import math
 import tempfile
+import subprocess
+import sys
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
+import daily
 import history_test as t
 import hygiene as h
 
@@ -168,6 +171,12 @@ class Once(unittest.TestCase):
             self.go()
 
 
+    def test_both_outputs_are_replaced_whole(self):
+        with mock.patch.object(daily, "write_atomic") as write:
+            self.go()
+        self.assertEqual([c.args[0] for c in write.call_args_list], [self.ledger, self.out])
+        self.assertFalse(self.out.exists())
+
     def test_a_result_file_alone_blocks_a_second_run(self):
         self.out.write_text("an earlier result")
         before = self.ledger.read_bytes()
@@ -225,6 +234,53 @@ class Fixed(unittest.TestCase):
     def test_absent_dates_are_counted(self):
         self.assertEqual(t.absent_days(["2026-12-23", "2026-12-24", "2026-12-28"]), 0)
         self.assertEqual(t.absent_days(["2026-12-21", "2026-12-24"]), 2)
+
+
+class Provenance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=t", "-c",
+                               "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_the_commit_is_recorded_and_changed_code_is_marked(self):
+        self.git("init", "-q")
+        (self.dir / "a.py").write_text("x = 1\n")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "a")
+        head = self.git("rev-parse", "HEAD")
+        with mock.patch.object(t, "ROOT", self.dir):
+            (self.dir / "notes.md").write_text("not code")
+            self.assertEqual(t.code_commit(), head)
+            (self.dir / "a.py").write_text("x = 2\n")
+            self.assertEqual(t.code_commit(), head + " with uncommitted code changes")
+
+    def test_no_readable_commit_is_a_refusal(self):
+        with mock.patch.object(t, "ROOT", self.dir), \
+                self.assertRaisesRegex(ValueError, "code commit"):
+            t.code_commit()
+
+    def test_a_file_that_cannot_be_read_is_refused_without_a_traceback(self):
+        # A copy with no result yet, so the run gets as far as reading the file.
+        for code in ROOT.glob("*.py"):
+            (self.dir / code.name).write_text(code.read_text())
+        source = self.dir / "h.xml"
+        source.write_text("x")
+        source.chmod(0)
+        done = subprocess.run([sys.executable, "-B", str(self.dir / "history_test.py"), "--file",
+                               str(source), "--downloaded", "2026-12-24"],
+                              capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(done.stderr.startswith("refused: "), done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_wrong_file_path_is_refused_in_words(self):
+        with self.assertRaisesRegex(ValueError, "no file at"):
+            t.main(["--file", str(self.dir / "nope.xml"), "--downloaded", "2026-12-24"])
 
 
 class Registered(unittest.TestCase):

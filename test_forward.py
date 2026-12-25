@@ -411,6 +411,73 @@ class Score(LogCase):
             self.assertNotEqual(row.get("series"), "fixture demo")
 
 
+class NoInterimScore(unittest.TestCase):
+    def cli(self, needed):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            for who in ("online", "reversal-v1"):
+                f.predict(log, "s", 1.0, "2026-12-21", "2026-12-23", 0.7, who,
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+            for i in (1, 2):
+                f.resolve(log, i, 1.2, now=at("2026-12-23", 22), reference_close=1.1)
+            out = io.StringIO()
+            with mock.patch.object(f, "MIN_RESOLVED", needed), contextlib.redirect_stdout(out):
+                f._cli(["--log", log, "score"])
+            return json.loads(out.getvalue())
+
+    def test_nothing_about_the_score_is_printed_before_the_minimum(self):
+        results = self.cli(250)
+        self.assertEqual(len(results), 2)
+        for z in results:
+            self.assertEqual(set(z), {"series", "forecaster", "resolved", "unresolved", "needed",
+                                      "enough", "verdict"})
+            self.assertIn("too few", z["verdict"])
+
+    def test_between_the_two_readings_the_first_one_stays_and_nothing_newer_shows(self):
+        # With a minimum of 2: read at 2 and at 4. The first two forecasts come true,
+        # the later ones do not, so any later result changes the score.
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            seen = []
+            for i in range(5):
+                f.predict(log, "s", 1.0, "2026-12-21", f"2026-12-{23 + i}", 0.7, "online",
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+                f.resolve(log, i + 1, 1.2 if i < 2 else 1.0, now=at("2026-12-31", 22),
+                          reference_close=1.1)
+                both = []
+                for extra in ([], ["--forecaster", "online"]):  # the README gives the plain form
+                    out = io.StringIO()
+                    with mock.patch.object(f, "MIN_RESOLVED", 2), contextlib.redirect_stdout(out):
+                        f._cli(["--log", log, "score", *extra])
+                    both.append(json.loads(out.getvalue()))
+                self.assertEqual(both[0], both[1])
+                (z,) = both[0]
+                if z["enough"]:
+                    self.assertIn("against the coin only, at 95%", z["verdict"])
+                    self.assertIn("not the pass reading in docs/RESEARCH-PLAN.md", z["verdict"])
+                self.assertEqual(z["resolved"], i + 1)
+                seen.append((z.get("read_at"), round(z.get("brier", -1), 4)))
+        self.assertEqual(seen, [(None, -1), (2, 0.09), (2, 0.09), (4, 0.29), (4, 0.29)])
+
+    def test_the_first_scored_are_counted_not_the_first_logged(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            for i in range(3):
+                f.predict(log, "s", 1.0, "2026-12-21", f"2026-12-{23 + i}", 0.7, "online",
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+            # The first forecast is scored last, as when its rate is published late.
+            for forecast, close in ((2, 1.2), (3, 1.2), (1, 1.0)):
+                f.resolve(log, forecast, close, now=at("2026-12-31", 22), reference_close=1.1)
+            with mock.patch.object(f, "MIN_RESOLVED", 2):
+                z = f.score(log)
+            self.assertEqual((z["resolved"], z["read_at"]), (3, 2))
+            self.assertAlmostEqual(z["brier"], 0.09)
+
+    def test_the_score_is_printed_from_the_minimum_on(self):
+        for z in self.cli(1):
+            self.assertAlmostEqual(z["brier"], 0.09)
+
+
 class ReadmeWorkflow(unittest.TestCase):
     """Run the commands in README.md exactly as written, with an injected clock."""
 
