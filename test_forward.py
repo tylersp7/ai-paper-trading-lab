@@ -438,6 +438,18 @@ class NoInterimScore(unittest.TestCase):
                                       "enough", "verdict"})
             self.assertIn("too few", z["verdict"])
 
+    def test_no_interval_for_a_python_caller_even_with_enough_results_to_draw_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            for i in range(12):
+                f.predict(log, "s", 1.0, "2026-12-01", f"2026-12-{3 + i:02d}", 0.7, "online",
+                          now=at("2026-12-01", 22), reference_date="2026-12-02")
+                f.resolve(log, i + 1, 1.2, now=at("2026-12-31", 22), reference_close=1.1)
+            for found in (f.score(log), *f.score_all(log).values()):
+                self.assertEqual((found["resolved"], found["interval"]), (12, None))
+            with mock.patch.object(f, "MIN_RESOLVED", 12):
+                self.assertIsNotNone(f.score(log)["interval"])
+
     def test_between_the_two_readings_the_first_one_stays_and_nothing_newer_shows(self):
         # With a minimum of 2: read at 2 and at 4. The first two forecasts come true,
         # the later ones do not, so any later result changes the score.

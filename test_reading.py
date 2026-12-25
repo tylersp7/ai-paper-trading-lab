@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import random
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -10,6 +13,7 @@ from unittest import mock
 import daily
 import forward
 import history_test
+import hygiene
 import reading
 
 N = 40  # stands for 250 in these logs; the second reading is then 80
@@ -136,6 +140,32 @@ class FirstReading(Case):
         self.assertEqual(coin["state"], "undecided")
 
 
+class ExactZero(Case):
+    """With p = 0.7, 150 rises in 250 (75 in 125) average exactly zero against a coin."""
+
+    def coin(self, outcomes):
+        log = Log(self.path)
+        for i, o in enumerate(outcomes):
+            log.resolve(log.forecast("base-rate-v1", i, 0.7), o)
+        log.save()
+        with mock.patch.object(forward, "MIN_RESOLVED", 250):
+            return reading.read_rules(self.path)[2]["comparisons"]["coin"]
+
+    def test_an_interval_end_of_exactly_zero_is_not_below_zero(self):
+        # Each leaves a tiny negative rounding error on one Python version or the other.
+        for rises in (168, 169):
+            with self.subTest(rises=rises):
+                outcomes = [1] * rises + [0] * (250 - rises)
+                random.Random(0).shuffle(outcomes)
+                found = self.coin(outcomes)
+                self.assertEqual((found["interval"][1], found["state"]), (0, "undecided"))
+
+    def test_a_half_of_exactly_zero_is_not_below_zero(self):
+        found = self.coin([1] * 120 + [0] * 5 + [1] * 75 + [0] * 50)
+        self.assertLess(found["interval"][1], 0)
+        self.assertEqual((found["second"], found["state"]), (0, "undecided"))
+
+
 class SecondReading(Case):
     # What each comparison shows at 500, and the (rule, base) forecasts that get there.
     # Each starts from a first reading that extends.
@@ -172,7 +202,7 @@ class SecondReading(Case):
         self.made_up(base=MIXED + GOOD)
         coin = self.read("base-rate-v1")["comparisons"]["coin"]
         self.assertAlmostEqual(coin["first"], -0.04)
-        self.assertAlmostEqual(coin["second"], -0.2475)
+        self.assertAlmostEqual(coin["second"], -0.247500)
 
 
 class Counting(Case):
@@ -263,6 +293,73 @@ class Counting(Case):
             reading.read_rules(self.path)
 
 
+class Mark995(Case):
+    def test_a_result_that_passes_at_95_percent_only_does_not_pass(self):
+        rule = [0.7] * 29 + [0.3] * (N - 29)
+        random.Random(6).shuffle(rule)
+        values = [(x - 1) ** 2 - 0.25 for x in rule]
+        self.assertLess(hygiene.block_bootstrap_ci(values, 5, 500, 1, alpha=0.05)[1], 0)
+        self.made_up(base=rule)
+        self.assertEqual(self.read("base-rate-v1")["comparisons"]["coin"]["state"], "undecided")
+
+    def test_the_reading_resamples_10000_times_at_99_5_percent(self):
+        self.made_up(base=GOOD)
+        with mock.patch.object(hygiene, "block_bootstrap_ci",
+                               wraps=hygiene.block_bootstrap_ci) as ci:
+            reading.read_rules(self.path)
+        (call,) = ci.call_args_list
+        self.assertEqual((call.args[1], call.kwargs["n_boot"], call.kwargs["seed"],
+                          call.kwargs["alpha"]), (5, 10000, 1, 0.005))
+
+
+class Head(Case):
+    """The recorder's second file catches a log cut at a line end, which the chain cannot."""
+
+    def head(self, rows):
+        (self.path.parent / "head.json").write_text(json.dumps(
+            {"rows": len(rows), "last_hash": rows[-1]["hash"]}))
+
+    def test_a_log_that_no_longer_matches_head_json_is_refused(self):
+        rows = self.log([{"base-rate-v1": 0.95}] * N).rows
+        for kept in (rows[:-6], rows[:-1]):
+            with self.subTest(kept=len(kept)):
+                self.path.write_text("".join(json.dumps(r) + "\n" for r in kept))
+                self.head(rows)
+                with self.assertRaisesRegex(ValueError, "head.json"):
+                    reading.read_rules(self.path)
+
+    def test_a_log_that_matches_or_has_grown_since_head_json_is_read(self):
+        log = self.log([{"base-rate-v1": 0.95}] * N)
+        log.save()
+        for seen in (log.rows, log.rows[:-2]):  # a run can stop before it writes head.json
+            with self.subTest(seen=len(seen)):
+                self.head(seen)
+                self.assertEqual(self.read("base-rate-v1")["results"], N)
+
+    def test_an_unreadable_head_json_is_refused(self):
+        self.made_up(base=GOOD)
+        for text in ("{", "[]", '{"rows": 3}'):
+            with self.subTest(text=text):
+                (self.path.parent / "head.json").write_text(text)
+                with self.assertRaises(ValueError):
+                    reading.read_rules(self.path)
+
+
+class WrongFile(Case):
+    def test_any_wrong_file_is_refused_in_one_line(self):
+        texts = ("[1, 2]\n", "5\n", '{"kind": "forecast"}\n', "not json\n", "\xff\n",
+                 "[" * 100_000 + "\n", '{"kind": "resolution"}\n')
+        for text in texts:
+            with self.subTest(text=text[:30]):
+                self.path.write_bytes(text.encode("latin-1"))
+                done = subprocess.run(
+                    [sys.executable, "-B", "reading.py", "--log", str(self.path)],
+                    capture_output=True, text=True, cwd=Path(__file__).resolve().parent)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertTrue(done.stderr.startswith("refused: "), done.stderr[:200])
+                self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr[:300])
+
+
 class Command(Case):
     def run_cli(self, *argv):
         out = io.StringIO()
@@ -285,10 +382,29 @@ class Command(Case):
         lines = self.run_cli()
         self.assertEqual(lines[:3], [
             f"online: passes (read at {N}). Results: {N}; paired with base-rate-v1: {N}.",
-            "  against a coin: mean -0.2475, 99.5% interval -0.2475 to -0.2475, "
-            "halves -0.2475 and -0.2475: passes",
-            "  against base-rate-v1: mean -0.2475, 99.5% interval -0.2475 to -0.2475, "
-            "halves -0.2475 and -0.2475: passes"])
+            "  against a coin: mean -0.247500, 99.5% interval -0.247500 to -0.247500, "
+            "halves -0.247500 and -0.247500: passes",
+            "  against base-rate-v1: mean -0.247500, 99.5% interval -0.247500 to -0.247500, "
+            "halves -0.247500 and -0.247500: passes"])
+
+    def test_the_250_numbers_stay_beside_the_500_ones(self):
+        self.made_up(base=MIXED)
+        at_250 = [x for x in self.run_cli() if x.startswith("  ")]
+        self.made_up(base=MIXED + GOOD)
+        lines = self.run_cli()
+        start = next(i for i, x in enumerate(lines) if x.startswith("base-rate-v1"))
+        earlier, now = lines[start + 1], lines[start + 2]
+        self.assertEqual(earlier, at_250[0].replace("  ", f"  at {N}, ", 1))
+        self.assertTrue(now.startswith(f"  at {2 * N}, against a coin: "), now)
+
+    def test_a_stopped_benchmark_says_it_is_still_recorded(self):
+        note = "  still recorded, as the benchmark, while any other rule is running"
+        self.made_up(online=BAD, base=[0.3] * N)
+        lines = self.run_cli()
+        self.assertEqual(lines.count(note), 1)
+        self.assertEqual(lines[-2], note)  # under the benchmark, not under a stopped rule
+        self.made_up(base=GOOD)
+        self.assertNotIn(note, self.run_cli())
 
     def test_an_extension_counts_toward_500(self):
         self.made_up(base=[0.5] * (N + 3))

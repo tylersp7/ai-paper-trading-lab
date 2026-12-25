@@ -49,4 +49,4 @@ Decide, before the first forward row, the largest loss you could sit through wit
 
 ## What would change this assessment
 
-Passing gates 2 to 6 in the order above, with the numbers on the page. Even then this document would say "evidence exists that this rule beat a coin flip on one series", which is a research finding, not a reason to trade. Any decision about real money remains yours, ideally with a licensed adviser who knows your situation.
+Passing gates 2 to 6 in the order above, with the numbers on the page. Even then this document would say "evidence exists that this rule beat a coin flip, and the usual share of rising days (`base-rate-v1`), on one series" (the benchmark itself is compared with the coin only), which is a research finding, not a reason to trade. Any decision about real money remains yours, ideally with a licensed adviser who knows your situation.
