@@ -90,6 +90,8 @@ The commands are an example with made-up closes; the test suite runs them as wri
 
 `score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, then shows the score of the first 250 scored until 500 have resolved and of the first 500 from then on, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
 
+The settings for paper accounts that would follow the three recorded rules are in [docs/PAPER-ACCOUNT.md](docs/PAPER-ACCOUNT.md). No script for them exists yet.
+
 ## Daily recorder
 
 `daily.py` records one paper forecast a day for each of three frozen rules on the European Central Bank's euro/dollar reference rate, with no AI in the run. The rules are `online`, `reversal-v1` and `base-rate-v1`, described in [the research plan](docs/RESEARCH-PLAN.md); `momentum-v1` is left out after [the history test](docs/HISTORY-TEST.md). Each has its own count. Source: ECB statistics. The rates are published for information only; nothing here is for transactions or advice.
@@ -126,6 +128,12 @@ First make the pinned copy, with `REVIEWED_COMMIT` replaced by the merge commit 
 ```bash
 git clone https://github.com/tylersp7/ai-paper-trading-lab ~/paper-lab-record/app
 git -C ~/paper-lab-record/app checkout --detach REVIEWED_COMMIT
+```
+
+On the first day, write down the full installed commit and the version of the Python the timer runs, and keep both with the data:
+
+```bash
+{ git -C ~/paper-lab-record/app rev-parse HEAD; /usr/bin/python3 --version; } | tee ~/paper-lab-record/installed.txt
 ```
 
 Then switch the timer on. Only you do this:
