@@ -1,6 +1,6 @@
 # Paper-account settings
 
-**Status: draft, not locked. The numbered settings, the two sections after them and what is left out need the owner's yes.**
+**Status: locked on 2026-12-25. The owner agreed every item on this page.**
 
 Written 2026-12-24, before the first forward row. Paper only: no broker, no account, no order and no money. Nothing here is advice. No script for these accounts exists yet.
 
@@ -36,11 +36,11 @@ This changes nothing in the [research plan](RESEARCH-PLAN.md). A paper account m
 | P8 | Holding cost, sold short | 1.0% a year | **Deliberately harsh.** A short would more likely receive interest, but that rests on one example, so no income is assumed |
 | P9 | Unused money | Earns nothing, so cash is compared as the money paid in | No invented interest rate |
 | P10 | Monthly $100 | On the first ECB day of each month from February 2027; none after the account stops or closes | A fixed public date |
-| P11 | "Worst fall" and "gross result" | Worst fall is the largest drop, as a percentage of an earlier high, in the value of one unit at that day's rate, after that night's holding cost; closing costs count, including the one taken off when the account is shown. The account starts with 1,000 units at $1, the start counts as a high, and each $100 buys units at the value just before it is added. Gross result is value less money paid in, for the same orders with every cost set to zero | So that a payment cannot look like a recovery. Worst fall can exceed 10% without a stop, which is measured against money paid in |
+| P11 | "Worst fall" and "gross result" | Worst fall is the largest drop, as a percentage of an earlier high, in the value of one unit at that day's rate, measured after the day's orders; every cost counts, including the closing cost when the account is shown. The account starts with 1,000 units at $1, the start counts as a high, and each $100 buys units at the value just before it is added. Gross result is value less money paid in, for the same orders with every cost set to zero | So that a payment cannot look like a recovery. Worst fall can exceed 10% without a stop, which is measured against money paid in |
 
 ## How an account trades
 
-- **Price.** The recorder's first-seen rate for every ECB day (`rates.json`), never a fresh download. A forecast made for day D is about the move from D+1 to D+2, so its position is taken at the D+1 rate: the first at the 2027-01-05 rate. A position is therefore already taken at the start of the move the forecast is about, so no later-fill line is kept: it would measure a different question.
+- **Price.** The recorder's first-seen rate for every ECB day (`rates.json`), never a fresh download. A forecast made for day D (the recorder's `as_of`) is about the move from D+1 to D+2, so its position is taken at the D+1 rate: the first at the 2027-01-05 rate. A position is therefore already taken at the start of the move the forecast is about, so no later-fill line is kept: it would measure a different question.
 
 On each rate day, in this order:
 
@@ -60,7 +60,7 @@ On each rate day, in this order:
 - At its rule's last reading (pass, stop or no result, at 250 or 500) the account is shown and closes for good; a stopped account is shown then too, and has had no $100 since its stop. The 10% limit holds as long as it is open.
 - If the rule goes on to 500, the account is shown at 250 and hidden again.
 - "Shown" means as of the rate day that gives the outcome of the last result the reading counts: the value after step 3, less the cost of closing. At a last reading no new order is placed that day.
-- If recording ends before a rule's last reading (the research plan's six-month lapse included), the account closes then and its dollars stay hidden.
+- If recording ends or the research plan lapses (at six months unless re-approved) before a rule's last reading, the account closes then and its dollars stay hidden.
 
 ## What this leaks, and what it leaves out
 
