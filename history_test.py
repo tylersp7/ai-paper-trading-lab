@@ -6,8 +6,9 @@ before any real rate was seen. This file never downloads anything and gives no a
 
 import argparse
 import json
+import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import daily
@@ -23,6 +24,8 @@ TREND_LOOKBACK = 5  # the trend rule in evaluate.py
 UP, DOWN = 0.55, 0.45  # the lab's own direction thresholds in evaluate.py
 FINAL_FROM = "2019-01-01"  # forecast days from here on are the sealed final part
 BLOCK, BOOTS, SEED = 5, 10000, 1
+FIRST_DAY = "1999-01-04"  # the first euro reference rate
+MAX_AGE = 7  # calendar days the newest rate may be older than the download
 
 
 def online(closes):
@@ -127,13 +130,34 @@ def dropped(result):
     return [n for n in RULES if n not in KEPT_ALWAYS and verdict(result, n) == "worse"]
 
 
-def append_trial(ledger, arm, note, **extra):
-    """Same ledger and numbering as hygiene.record_trial, which fixes the data name."""
-    row = dict(trial=h.trial_count(ledger) + 1, arm=arm, cost_bp=0, outcome="reported",
-               note=note, **extra)
-    with open(ledger, "a") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
-    return row
+def check_complete(days, downloaded):
+    """Refuse a stale or cut file before it can use up the one run."""
+    got = date.fromisoformat(downloaded)
+    if days[0] != FIRST_DAY:
+        raise ValueError(f"the file starts {days[0]}, not {FIRST_DAY}")
+    if not got - timedelta(MAX_AGE) <= date.fromisoformat(days[-1]) <= got:
+        raise ValueError(f"the file ends {days[-1]}, not within {MAX_AGE} days of {downloaded}")
+
+
+def absent_days(days):
+    """Weekdays outside today's closing list that lie inside the file's range but not in it."""
+    have, d, missing = set(days), date.fromisoformat(days[0]), 0
+    while d.isoformat() < days[-1]:
+        d += timedelta(1)
+        missing += daily.is_ecb_day(d) and d.isoformat() not in have
+    return missing
+
+
+def code_commit():
+    """The commit this code is at, marked if any Python file differs from it."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    try:
+        head, changed = git("rev-parse", "HEAD"), git("status", "--porcelain", "--", "*.py")
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError("cannot read the code commit") from None
+    return head + (" with uncommitted code changes" if changed else "")
 
 
 def _line(label, d):
@@ -166,6 +190,8 @@ def run(source, downloaded, result_path=RESULT, ledger=LEDGER, boots=BOOTS):
     data = Path(source).read_bytes()
     rates = daily.parse(data)
     days = sorted(rates)
+    check_complete(days, downloaded)
+    commit = code_commit()
     rows = walk(days, [rates[d] for d in days])
     earlier, final = split(rows)
     early, last = compare(earlier, boots), compare(final, boots)
@@ -174,19 +200,30 @@ def run(source, downloaded, result_path=RESULT, ledger=LEDGER, boots=BOOTS):
            "Source: ECB statistics, euro/dollar reference rate. "
            f"Downloaded {downloaded}. SHA-256 of the file: `{digest}`. "
            "The file itself is not in this repository.", "",
+           f"Code commit `{commit}`; block bootstrap with blocks of {BLOCK}, {boots} resamples, "
+           f"seed {SEED}.", "",
+           f"{absent_days(days)} weekdays that today's closing list expects are not in the file; "
+           "the walk counts rows, so such a date is bridged and not reported as unscorable.", "",
            "Read by the rules in [RESEARCH-PLAN.md](RESEARCH-PLAN.md), written before any "
            "real rate was seen. A history result is weaker evidence than a live one and is "
            "not advice.", ""]
     out += _section("Final part (scored once)", final, last)
     out += [f"- {n}: {verdict(last, n)}" for n in RULES]
-    out += ["", "Dropped from the live record: " + (", ".join(dropped(last)) or "none") + ".", ""]
+    out += ["", "Left out of the live record (not to be added): " + (", ".join(dropped(last)) or "none") + ".", ""]
     out += _section("Earlier part (description only, decides nothing)", earlier, early)
-    result_path.write_text("\n".join(out))
-    for name in RULES:
-        append_trial(ledger, name, "history test, final part",
-                     data=f"ecb-eurusd-{digest[:12]}", metric="final_brier",
-                     value=round(last["brier"][name], 6), recorded=downloaded,
-                     verdict=verdict(last, name), forecasts=last["n"])
+    # Own rows: hygiene.record_trial fixes the data name.
+    rows_text = ledger.read_bytes() if ledger.exists() else b""
+    number = h.trial_count(ledger)
+    for i, name in enumerate(RULES, 1):
+        row = dict(trial=number + i, arm=name, cost_bp=0, outcome="reported",
+                   note="history test, final part", data=f"ecb-eurusd-{digest[:12]}",
+                   metric="final_brier", value=round(last["brier"][name], 6),
+                   recorded=downloaded, verdict=verdict(last, name), forecasts=last["n"],
+                   commit=commit, block=BLOCK, resamples=boots, seed=SEED)
+        rows_text += (json.dumps(row, sort_keys=True) + "\n").encode()
+    # Both are replaced whole, so neither is ever left half-written.
+    daily.write_atomic(ledger, rows_text)
+    daily.write_atomic(result_path, "\n".join(out).encode())
     return last
 
 

@@ -45,10 +45,10 @@ Recommended first fetch for phase 2, if any: a French series. FRED's terms bar s
 ## Pre-registered criteria (fixed before the first forward row)
 
 - **One series.** The ECB euro/dollar reference rate, named before row 1; it is recorded in the log's first note. No later change.
-- **Changed 2026-12-24, before the first real row and before any real rate was seen:** four frozen rules are recorded, listed under "History test and four rules". Each is its own forecaster with its own count.
+- **Changed 2026-12-24, before the first real row and before any real rate was seen:** four frozen rules are registered, listed under "History test and four rules". Only `online` is recorded today (`daily.py`). Each of the other three starts its own count at the first row a later reviewed change logs for it.
 - *Previous wording (2026-12-19), kept for the record:* **One forecaster per frozen rule.** The online rule as committed at the head that adds this plan. Any change to a threshold, lookback or rule is a new trial in `trials.jsonl` and a new forecaster name, and its forward count restarts at zero.
 - **Minimum before any reading:** 250 resolved forward forecasts **for one series and one forecaster name**; counts never pool across series or rule versions. Below that `forward.py score` says "too few" and nobody quotes the number.
-- **Success of H1:** at 250 or more, the 95% block-bootstrap interval for (model Brier − 0.25) lies wholly below zero, and both halves of the log (first and second 125) have the same sign.
+- **Success of H1:** at 250 or more, the 95% block-bootstrap interval for (model Brier − 0.25) lies wholly below zero, and both halves of the log (first and second 125) have the same sign. *(The 95% here was replaced on 2026-12-24, before the first row: see "Live counting".)*
 - **Extend once:** if the interval includes zero at 250, continue to 500. If it still includes zero, stop the forecast line and record a negative result.
 - **Stop at once** if the interval lies wholly above zero (worse than a coin) at any n ≥ 250.
 - **H2 and H3** are judged only once, on one sealed final interval, with the trial count N printed beside any winner. A result that needs a rule chosen after the fact fails.
@@ -84,13 +84,17 @@ All four give the probability that the close on D+2 is above the close on D+1, u
 - **Comparisons.** Each rule's Brier score minus 0.25 (a coin), and all six pairs of rules on the same days, which includes each rule minus `base-rate-v1`: ten in all.
 - **Pass mark.** Block bootstrap (blocks of 5, 10,000 resamples), at 99.5% for each comparison: 5% split across the ten (Bonferroni).
 - **A rule beats** only if, on the final part, (rule − 0.25) has its whole interval below zero with both halves negative, and, for the three rules other than `base-rate-v1`, the same holds for (rule − base rate).
-- **A rule is dropped from the live record** only if it is `momentum-v1` or `reversal-v1` and the whole interval of (rule − 0.25) is above zero on the final part. `online-v1` (already registered) and `base-rate-v1` (the benchmark) stay. A rule with no result stays.
+- **A rule is left out of the live record** only if it is `momentum-v1` or `reversal-v1` and the whole interval of (rule − 0.25) is above zero on the final part. `online-v1` (already registered) and `base-rate-v1` (the benchmark) stay. A rule with no result stays.
+- **What "worse" means.** A rule with no skill that says 0.55 or 0.45 expects a Brier score of 0.2525, not 0.25, so it can read as "worse" than a coin by design. "Worse" means it scores worse, not that its direction is wrong; which of the mirror pair falls below can be chance.
+- **The file.** It must start on 1999-01-04, the first euro rate, and end no more than 7 calendar days before the download date and not after it. Otherwise the run is refused before anything is written.
+- **A stopped run.** If a run stops before both the trial rows and the report are written, remove `docs/HISTORY-TEST.md` and any `final_brier` rows it added, and run the same file again: the seed is fixed, so the numbers are the same.
 - **Weaker than live.** These rules were chosen by someone who knows roughly how markets have behaved, and history can be tried again. A history win does not make a live count shorter or a live pass easier.
 - The test is run once. It refuses a second run. Nobody changes a rule, the split or the pass mark after seeing the result.
 
 ### Live counting
 
-- Each recorded rule has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
-- The same corrected pass mark applies: ten comparisons at 99.5% each, with the pairs taken on days both rules forecast. The 95% interval that `forward.py score` prints is not the pass mark.
+- Today only `online` is recorded. Each rule, once recorded, has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
+- The same corrected pass mark applies: ten comparisons at 99.5% each, with the pairs taken on days both rules forecast. Success, the extension to 500 and the stop rule all read the 99.5% interval. The 95% interval that `forward.py score` prints is not the pass mark.
+- **Not yet decided:** whether a live pass must also beat `base-rate-v1`, as a history pass must. It is to be decided, and written here, before the first real row.
 - The 250, extend-to-500, stop and time-box rules above are otherwise unchanged.
 

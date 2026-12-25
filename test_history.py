@@ -1,11 +1,13 @@
 """Obligations of the history test. Every rate here is made up."""
 
+import inspect
 import json
 import math
 import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest import mock
 
 import history_test as t
 import hygiene as h
@@ -97,6 +99,14 @@ class Reading(unittest.TestCase):
         self.assertGreater(coin["second"], 0)
         self.assertEqual(t.verdict(result, "momentum-v1"), "no result")
 
+    def test_a_rule_that_loses_the_first_half_does_not_beat(self):
+        outcomes = ([0] * 8 + [1] * 17) * 16 + [1] * 400
+        result = t.compare(rows_with({"momentum-v1": 0.9}, outcomes), 500)
+        coin = result["coin"]["momentum-v1"]
+        self.assertLess(coin["interval"][1], 0)
+        self.assertGreater(coin["first"], 0)
+        self.assertEqual(t.verdict(result, "momentum-v1"), "no result")
+
     def test_only_momentum_or_reversal_can_be_dropped_and_only_when_worse(self):
         result = t.compare(rows_with({n: 0.3 for n in t.RULES}, [1] * 40), 200)
         self.assertEqual(t.verdict(result, "online-v1"), "worse")
@@ -120,11 +130,20 @@ class Once(unittest.TestCase):
         days, closes = series(1100)
         (self.dir / "h.xml").write_bytes(xml(days, closes))
         self.ledger = self.dir / "trials.jsonl"
-        self.ledger.write_text((ROOT / "trials.jsonl").read_text())
+        committed = (ROOT / "trials.jsonl").read_text().splitlines(True)
+        # After the real run the committed ledger holds its result rows.
+        self.ledger.write_text("".join(x for x in committed if "final_brier" not in x))
         self.out = self.dir / "result.md"
+        # The made-up series is short; the real limits have their own tests.
+        for name, value in (("FIRST_DAY", days[0]), ("code_commit", lambda: "abc123")):
+            patch = mock.patch.object(t, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.days, self.closes = days, closes
 
-    def go(self):
-        return t.run(self.dir / "h.xml", "2026-12-24", self.out, self.ledger, boots=100)
+    def go(self, downloaded=None):
+        return t.run(self.dir / "h.xml", downloaded or self.days[-1], self.out, self.ledger,
+                     boots=100)
 
     def test_one_run_writes_the_result_and_one_ledger_row_per_rule(self):
         before = h.trial_count(self.ledger)
@@ -134,7 +153,10 @@ class Once(unittest.TestCase):
         self.assertEqual([r["trial"] for r in rows], list(range(before + 1, before + 5)))
         self.assertTrue(all(r["data"].startswith("ecb-eurusd-") for r in rows))
         text = self.out.read_text()
-        for needed in ("SHA-256", "2026-12-24", "Source: ECB statistics", "scored once"):
+        self.assertTrue(all((r["commit"], r["block"], r["resamples"], r["seed"])
+                            == ("abc123", 5, 100, 1) for r in rows))
+        for needed in ("SHA-256", self.days[-1], "Source: ECB statistics", "scored once",
+                       "abc123", "blocks of 5, 100 resamples, seed 1", "are not in the file"):
             self.assertIn(needed, text)
 
     def test_it_cannot_be_scored_twice_even_if_the_result_file_is_removed(self):
@@ -144,6 +166,65 @@ class Once(unittest.TestCase):
         self.out.unlink()
         with self.assertRaisesRegex(ValueError, "once"):
             self.go()
+
+
+    def test_a_result_file_alone_blocks_a_second_run(self):
+        self.out.write_text("an earlier result")
+        before = self.ledger.read_bytes()
+        with self.assertRaisesRegex(ValueError, "once"):
+            self.go()
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_a_stale_or_cut_file_is_refused_before_anything_is_written(self):
+        before = self.ledger.read_bytes()
+        week_on = (date.fromisoformat(self.days[-1]) + timedelta(8)).isoformat()
+        with self.assertRaisesRegex(ValueError, "ends"):
+            self.go(week_on)
+        with self.assertRaisesRegex(ValueError, "ends"):
+            self.go(self.days[-2])
+        (self.dir / "h.xml").write_bytes(xml(self.days[1:], self.closes[1:]))
+        with self.assertRaisesRegex(ValueError, "starts"):
+            self.go()
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertFalse(self.out.exists())
+
+    def test_the_verdicts_and_the_drop_list_come_from_the_final_part_only(self):
+        def part(year, outcome):
+            return [dict(day=f"{year}-{i:03}", outcome_day=f"{year}-{i:03}", outcome=outcome,
+                         p=dict({n: 0.5 for n in t.RULES}, **{"momentum-v1": 0.7,
+                                                             "reversal-v1": 0.3}))
+                    for i in range(40)]
+
+        before = h.trial_count(self.ledger)
+        with mock.patch.object(t, "walk", lambda d, c: part("2010", 0) + part("2020", 1)):
+            self.go()
+        text = self.out.read_text()
+        self.assertIn("(not to be added): reversal-v1.", text)
+        self.assertIn("- momentum-v1: beats", text)
+        self.assertIn("- reversal-v1: worse", text)
+        rows = {r["arm"]: r["verdict"] for r in h.read_trials(self.ledger)[before:]}
+        self.assertEqual((rows["momentum-v1"], rows["reversal-v1"]), ("beats", "worse"))
+
+
+class Fixed(unittest.TestCase):
+    """What was written in the plan before any real rate was seen."""
+
+    def test_every_interval_uses_the_corrected_level_blocks_of_five_and_ten_thousand(self):
+        with mock.patch.object(h, "block_bootstrap_ci", return_value=(-1, 1)) as spy:
+            t.compare(rows_with({}, [1, 0] * 20))
+        self.assertEqual(spy.call_count, 10)
+        for call in spy.call_args_list:
+            self.assertEqual((call.args[1], call.kwargs["n_boot"], call.kwargs["seed"]),
+                             (5, 10000, 1))
+            self.assertAlmostEqual(call.kwargs["alpha"], 0.005)
+        self.assertEqual(inspect.signature(t.run).parameters["boots"].default, 10000)
+
+    def test_the_file_limits_are_the_ones_in_the_plan(self):
+        self.assertEqual((t.FIRST_DAY, t.MAX_AGE), ("1999-01-04", 7))
+
+    def test_absent_dates_are_counted(self):
+        self.assertEqual(t.absent_days(["2026-12-23", "2026-12-24", "2026-12-28"]), 0)
+        self.assertEqual(t.absent_days(["2026-12-21", "2026-12-24"]), 2)
 
 
 class Registered(unittest.TestCase):
