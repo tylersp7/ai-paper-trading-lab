@@ -4,7 +4,7 @@ Draft, 2026-12-24. A plan only: nothing is built, run on real rates or recorded.
 
 ## The question
 
-The series is the ECB euro/dollar reference rate (source: ECB statistics); D, D+1 and D+2 are consecutive ECB publication days, and the first published value of each rate is kept.
+The series is the ECB euro/dollar reference rate (source: ECB statistics); D, D+1 and D+2 are consecutive expected ECB publication days, and the first published value of each rate is kept.
 
 On day D, using rates published up to D: give a bound `b` so that the move from D+1 to D+2 stays within it 80 times in 100.
 
@@ -23,7 +23,7 @@ Both use the 259 moves among the last 260 rates up to D.
 - **Recent size:** square root of the weighted mean of the squared moves, weight `0.94^i`, `i` = 0 for the newest (weights divided by their sum).
 - **Year size:** square root of the plain mean of the squared moves. If zero, use the benchmark's bound.
 - **Nothing is fitted.** 0.94 is a common textbook value, recalled, not checked at a source. There is one rule: a second would split the error allowance.
-- **The benchmark is easy to beat** when big moves bunch. A short-window 80% range is a fairer opponent, and whether to use it, with the start date, must be settled before any build.
+- **The benchmark is a weak opponent** when big moves bunch. A short-window 80% range is a fairer opponent, and whether to use it, in place of the benchmark or beside it, with the start date, must be settled before any build.
 
 ## Count and pass mark
 
@@ -31,7 +31,7 @@ Both use the 259 moves among the last 260 rates up to D.
 - **Read twice only:** the first 250 rows in the order they were scored and, if needed, the first 500. Before then only counts are shown.
 - **Interval** for the mean of `S(rule) − S(benchmark)`: circular block bootstrap with the percentile rule of `hygiene.py`, blocks of 20, 10,000 resamples, seed 1, at 99.5%.
 - **Pass:** the whole interval below zero, the mean below zero in both halves, and the rule's bound holds 75% to 85% of outcomes.
-- **Otherwise:** a non-pass at 250 goes on to 500. At 500 anything short of a pass is "no result", an interval above zero included. There is no stop for doing worse: on made-up data, a rule no worse than the benchmark had an interval wholly above zero 13 to 22 times in 100 (the review's figure).
+- **Otherwise:** a non-pass at 250 goes on to 500. At 500 anything short of a pass is "no result", an interval above zero included. There is no stop for doing worse: on made-up data, a rule no worse than the benchmark had an interval wholly above zero, with bunching, at 250, about 15 to 25 times in 100 (under 1 without).
 - **A pass leads to nothing** without a new approval.
 - **Review** at six months, before any reading and on counts only; the plan lapses unless re-approved.
 - **A changed setting is a new name and a count from zero.** If built, this comparison joins the count of attempts in `trials.jsonl`; no earlier verdict changes.
@@ -40,7 +40,7 @@ Both use the 259 moves among the last 260 rates up to D.
 
 ## Chance of a pass (made-up data)
 
-Invented series only. Each day's variance is `s²(1 − a − b) + a × (last move)² + b × (last variance)`, with `s` = 0.4%; moves follow a Student t with 6 degrees of freedom scaled to variance 1, capped at 8%; rates start at 1.10, rounded to 4 decimals, after 500 discarded days. `a/b` sets how strongly big moves bunch; the values were chosen from memory, not fitted to any real series. 1,000 runs a row, 2,000 resamples. Which row resembles the euro is not known. Figures are times in 100.
+Invented series only. Each day's variance is `s²(1 − a − b) + a × (last move before the cap)² + b × (last variance)`, with `s` = 0.4%; moves follow a Student t with 6 degrees of freedom scaled to variance 1, capped at 8%; rates start at 1.10, rounded to 4 decimals, after 500 discarded days. `a/b` sets how strongly big moves bunch; the values were chosen from memory, not fitted to any real series. 1,000 runs a row, 2,000 resamples. Which row resembles the euro is not known. Figures are times in 100.
 
 | Bunching (`a/b`) | Pass at 250 | Pass by 500 | False win at 250, interval alone |
 | --- | --- | --- | --- |
@@ -62,11 +62,11 @@ Invented series only. Each day's variance is `s²(1 − a − b) + a × (last mo
 
 ## No choosing after seeing
 
-The lab has looked at this series once, for direction. So the settings are fixed here before any real rate is used for this question, and there is **no history run**: the only evidence is rows logged before the outcome. The writer computed and read no move size; from general background, 2020 and 2022 were rougher for the euro than 2019 (unchecked).
+The lab has looked at this series once, for direction. So the other settings are fixed here before any real rate is used for this question, and there is **no history run**: the only evidence is rows logged before the outcome. The writer computed and read no move size; from general background, 2020 and 2022 were rougher for the euro than 2019 (unchecked).
 
 ## Decisions for Tyler
 
-1. **Pass level.** Recommendation: **99.5%**, because its measured false-win rate (2 to 4 in 100) is about what a 95% label promises. At an actual 95% label, a pass by 500 roughly doubles (19 to 38) and so does a false win (5 to 6).
+1. **Pass level.** Recommendation: **99.5%**, because its measured false-win rate with bunching (2 to 4 in 100) is about what a 95% label promises (2.5 in 100). At an actual 95% label, a pass by 500 roughly doubles (19 to 38) and so does a false win (5 to 6).
 2. **Build it?** Recommendation: **not now.** Nothing needs it before January 4, and with bunching 8 or 9 runs in 10 ended in "no result" (all of them without). Build it later only as a method exercise.
 
 **Are we overcomplicating this?** One rule, one benchmark, one score, two readings, nothing fitted. Building it needs one new script and log, leaves the recorder alone and needs its own approval. Not building it is also reasonable.
