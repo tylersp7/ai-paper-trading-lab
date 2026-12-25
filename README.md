@@ -130,6 +130,12 @@ git clone https://github.com/tylersp7/ai-paper-trading-lab ~/paper-lab-record/ap
 git -C ~/paper-lab-record/app checkout --detach REVIEWED_COMMIT
 ```
 
+On the first day, write down the full installed commit and the version of the Python the timer runs, and keep both with the data:
+
+```bash
+{ git -C ~/paper-lab-record/app rev-parse HEAD; /usr/bin/python3 --version; } | tee ~/paper-lab-record/installed.txt
+```
+
 Then switch the timer on. Only you do this:
 
 ```bash

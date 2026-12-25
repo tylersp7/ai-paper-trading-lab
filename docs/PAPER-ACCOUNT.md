@@ -39,6 +39,8 @@ This changes nothing in the [research plan](RESEARCH-PLAN.md). A paper account m
 | P13 | Shown before a reading | Counts only: orders, refused orders, days without an order. No dollar amounts. A script prints and saves no value or side | Cost amounts differ for held and short, so they would give away each side |
 | P14 | Daily order | "How an account trades", below | So that two people get the same account |
 | P15 | Reading and end | "Reading and end", below | Same |
+| P16 | "Worst fall" and "gross result" | Worst fall is the largest drop from an earlier high in the value of one unit: the account starts with 1,000 units at $1, the start counts as a high, and each $100 buys units at the value just before it is added. Gross result is value less money paid in, for the same orders with every cost set to zero | So that a payment cannot look like a recovery. Worst fall can exceed 10% without a stop, which is measured against money paid in |
+| P17 | How long the loss limit holds | No time limit: it holds until the account stops, has its last reading or closes under P15 | The [personal-use page](PERSONAL-USE.md) asks for a percentage and a length of time |
 
 ## How an account trades (P14)
 
