@@ -43,6 +43,15 @@ def _values(rows):
     return coin, paired
 
 
+def unnoted(rows):
+    """How many scored results come from rows without the recorder's note. A count only:
+    every rule is still judged on all its rows."""
+    typed = {r["id"] for r in rows if r["kind"] == "forecast" and not r["demo"]
+             and r["series"] == daily.SERIES and r["forecaster"] in daily.RULES
+             and r.get("note") != daily.NOTE}
+    return sum(r["kind"] == "resolution" and r["forecast"] in typed for r in rows)
+
+
 def _compare(values, boots):
     d = history_test.difference(values, boots)  # the history test's own pass mark
     # An end or a half that is exactly zero must not be settled by rounding dust.
@@ -149,6 +158,9 @@ def main(argv=None):
     for found in read_rules(log):
         for line in _lines(found):
             print(line)
+    typed = unnoted(_rows(log))
+    if typed:
+        print(f"Scored results from rows the recorder did not write: {typed}.")
     print("Paper research only, not advice. The rules are in docs/RESEARCH-PLAN.md.")
     return 0
 

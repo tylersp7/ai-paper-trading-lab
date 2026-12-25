@@ -90,7 +90,7 @@ The commands are an example with made-up closes; the test suite runs them as wri
 
 `score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, then shows the score of the first 250 scored until 500 have resolved and of the first 500 from then on, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
 
-The settings for paper accounts that would follow the three recorded rules are in [docs/PAPER-ACCOUNT.md](docs/PAPER-ACCOUNT.md). No script for them exists yet.
+The settings for paper accounts that would follow the three recorded rules are in [docs/PAPER-ACCOUNT.md](docs/PAPER-ACCOUNT.md). `paper.py` keeps them; see the daily recorder below.
 
 ## Daily recorder
 

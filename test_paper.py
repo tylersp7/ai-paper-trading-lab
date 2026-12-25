@@ -237,6 +237,27 @@ class Report(unittest.TestCase):
     BAD_ROWS = (("2027-01-06", None, "another forecast for that day came first"),
                 ("2027-01-12", "2027-01-05", "it was not made for the previous ECB day"))
 
+    def test_a_left_out_row_is_named_while_figures_are_hidden_and_before_a_reading(self):
+        for length in (self.N, self.N - 1):  # due and hidden, then not yet due
+            self.make({rule: [0.6] * length for rule in daily.RULES},
+                      demo={"online": ["2027-01-06", 0.01]}, real=True)
+            self.assertIn("A hand-typed row for 2027-01-06 is left out",
+                          self.text(in_force=False), length)
+
+    def test_a_bad_row_is_not_used_on_a_day_with_no_other_row(self):
+        columns = {rule: [0.5] * self.N for rule in daily.RULES}
+        columns["online"][5] = None  # no forecast for the sixth day
+        day = days(8)[5]
+        self.make(columns)
+        clean = self.text(in_force=True)
+        self.make(columns, demo={"online": [day, 0.99]}, real=True, made="2027-01-05",
+                  note="typed by hand")  # any note but the recorder's marks it as typed
+        said = self.text(in_force=True)
+        self.assertIn(f"A hand-typed row for {day} is left out", said)
+        self.assertIn("online: orders 0,", said)
+        self.assertEqual([x for x in said.splitlines() if "hand-typed" not in x],
+                         clean.splitlines())
+
     def test_a_bad_hand_typed_row_is_named_and_changes_nothing(self):
         """One typing slip must not stop the accounts for good, nor move a figure."""
         rates, columns = self.walk()

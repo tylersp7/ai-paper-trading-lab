@@ -292,6 +292,16 @@ class Run:
             today = expected_day(self.clock()).isoformat()
             head["since"] = {x: today for x in RULES if x != "online"}
             _write_json(self.head, head)
+        self.report_strays()
+
+    def report_strays(self):
+        """Name, once each, a row the recorder did not write. The status file keeps count."""
+        known = {text for _, _, text in _read_errors(self.dir / "errors.jsonl")[0]}
+        for r in self.forecasts():
+            message = (f"a row the recorder did not write is in the log: forecast {r['id']} "
+                       f"({r['forecaster']}, for {r['as_of']})")
+            if r.get("note") != NOTE and message not in known:
+                self.problem(message)
 
     def save_head(self):
         """Never remember a log that does not verify: the documented repair trims its end."""
@@ -312,7 +322,7 @@ class Run:
         now = self.clock()
         head = json.loads(self.head.read_text())
         starts = {x: head["since"].get(x, head["start"]) for x in RULES}
-        have = {(r["forecaster"], r["as_of"]) for r in self.forecasts()}
+        have = {(r["forecaster"], r["as_of"]) for r in self.forecasts() if r.get("note") == NOTE}
         have |= {(x.get("forecaster", "online"), x["day"])
                  for x in _read_lines(self.dir / "missed.jsonl")}
         d = date.fromisoformat(min(starts.values()))
@@ -377,7 +387,8 @@ class Run:
         A rule that fails is reported and costs no other rule its row."""
         now = self.clock()
         d = expected_day(now)
-        have = {r["forecaster"] for r in self.forecasts() if r["as_of"] == d.isoformat()}
+        have = {r["forecaster"] for r in self.forecasts()
+                if r["as_of"] == d.isoformat() and r.get("note") == NOTE}
         todo = [x for x in RULES if x not in have]
         if not todo:
             return
@@ -432,6 +443,12 @@ class Run:
             gaps = [x["day"] for x in missed if x.get("forecaster", "online") == name]
             lines.append(f"- {name}: {counts}, missed days {len(gaps)}"
                          + (": " + ", ".join(gaps) if gaps else ""))
+        try:
+            strays = sum(r.get("note") != NOTE for r in self.forecasts())
+        except (OSError, ValueError, KeyError):
+            strays = 0  # the lines above already say the log cannot be counted
+        if strays:
+            lines.append(f"Rows the recorder did not write: {strays}")
         entries, damaged = _read_errors(self.dir / "errors.jsonl")
         errors = [(at, text) for when, at, text in entries
                   if when.isocalendar()[:2] == (year, week)]
