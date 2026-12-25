@@ -145,7 +145,8 @@ class Report(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def make(self, columns, rate=1.25, rates=None, demo=None, real=False, made=None, note=""):
+    def make(self, columns, rate=1.25, rates=None, demo=None, real=False, made=None, note="",
+             early=False):
         """columns: {rule: [p, ...]}, one forecast a rate day, every move up."""
         length = max(map(len, columns.values()))
         every = list(rates) if rates else days(max(length + 2, self.N + 4))
@@ -159,6 +160,12 @@ class Report(unittest.TestCase):
                     reference_date=day, resolves_on=every[-1], p_up=p, baseline_p=0.5,
                     demo=not real, note=note, question="q")
 
+        def extras():
+            for rule, (day, p) in (demo or {}).items():
+                extra(rule, day, p)
+
+        if early:  # typed before the recorder ran
+            extras()
         for i in range(length):
             placed = []
             for rule, ps in columns.items():
@@ -173,8 +180,8 @@ class Report(unittest.TestCase):
                 placed.append((log.forecasts, every[i + 1]))
             for m in placed:
                 log.resolve(m)
-        for rule, (day, p) in (demo or {}).items():
-            extra(rule, day, p)
+        if not early:
+            extras()
         log.save()
         data = json.dumps(dict(first=rates or {d: rate for d in every}, reported={})).encode()
         (self.folder / "rates.json").write_bytes(data)
@@ -277,6 +284,37 @@ class Report(unittest.TestCase):
                       made=made, note=daily.NOTE)
             with self.assertRaisesRegex(ValueError, why):
                 self.text(in_force=False)
+
+    def test_the_recorders_row_replaces_a_typed_row_that_came_first(self):
+        """A slip in only the end date lets both rows in. It must not stop the accounts."""
+        rates, columns = self.walk()
+        columns["online"][5] = 0.99
+        self.make(columns, rates=rates)
+        clean = self.text(in_force=True).splitlines()
+        day = list(rates)[5]
+        self.make(columns, rates=rates, demo={"online": [day, 0.01]}, real=True, early=True)
+        said = self.text(in_force=True).splitlines()
+        named = (f"  A hand-typed row for {day} is left out of this account: the recorder's "
+                 "own row for that day is used.")
+        self.assertIn(named, said)
+        said.remove(named)
+        self.assertEqual(said, clean)
+
+    def test_a_typed_row_that_is_used_is_named_while_figures_are_hidden(self):
+        columns = {rule: [0.99] * self.N for rule in daily.RULES}
+        columns["online"][5] = None  # the recorder has no row for the sixth day
+        day = days(8)[5]
+        self.make(columns, demo={"online": [day, 0.99]}, real=True)
+        said = self.text(in_force=False)
+        self.assertIn(f"  A hand-typed row for {day} is used in this account.", said)
+        for hidden in ("$", "%"):
+            self.assertNotIn(hidden, said.split("Figures are due")[0])
+
+    def test_a_typed_row_for_a_day_after_the_account_closed_is_not_called_used(self):
+        day = days(self.N + 4)[self.N + 2]
+        self.make({rule: [0.99] * self.N for rule in daily.RULES},
+                  demo={"base-rate-v1": [day, 0.99]}, real=True)
+        self.assertNotIn("is used in this account", self.text(in_force=True))
 
     def falls_at_500(self, low):
         """Long from 1.25 throughout; the rate is lower on one day only: {day number: rate}."""

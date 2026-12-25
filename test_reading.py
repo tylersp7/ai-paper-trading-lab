@@ -424,9 +424,12 @@ class Strays(Case):
         for i in range(3):
             for made in [log.forecast("online", i, 0.6), log.forecast("base-rate-v1", i, 0.5)]:
                 log.resolve(made)
+        log.forecast("online", 3, 0.6)  # not scored yet, so not counted
         log.save()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
+        with mock.patch.object(reading, "_rows", wraps=reading._rows) as reads, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             reading.main(["--log", str(self.path)])
+        self.assertEqual(reads.call_count, 1)  # a run writing between two reads could differ
         return self.read(), out.getvalue().splitlines()
 
     def test_results_from_rows_the_recorder_did_not_write_are_counted_and_change_nothing(self):

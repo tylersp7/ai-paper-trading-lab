@@ -197,6 +197,8 @@ class StrayRows(Base):
         self.assertTrue(any("no online forecast for 2026-12-22" in n for n in self.notes))
         self.run_at(utc("2026-12-23", 17), "2026-12-23")
         self.assertEqual(self.missed(), ["2026-12-22"])
+        (why,) = [x["reason"] for x in self.lines("missed.jsonl") if x["forecaster"] == "online"]
+        self.assertIn("a hand-typed one was logged", why)
 
 
 class MissedDay(Base):
