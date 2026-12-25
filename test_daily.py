@@ -828,6 +828,22 @@ class ThreeRules(Base):
         self.assertIn(1, [r["forecast"] for r in self.rows("resolution")])
         self.assertEqual(after, before)
 
+    def test_the_status_count_reads_sensibly_from_the_first_reading_on(self):
+        for day in ("2026-12-21", "2026-12-22", "2026-12-23", "2026-12-28", "2026-12-29"):
+            self.run_at(utc(day, 17), day)
+        status = lambda: max(self.dir.glob("status-*.md")).read_text()
+        self.assertIn("scored 3 of 250", self.run_status(250))
+        self.assertIn("scored 3 of 4", self.run_status(4))
+        for needed in (2, 3):
+            text = self.run_status(needed)
+            self.assertNotIn(f"of {needed}", text)
+            self.assertIn(f"past the {needed} a first reading needs", text)
+
+    def run_status(self, needed):
+        with mock.patch.object(forward, "MIN_RESOLVED", needed):
+            self.run_at(utc("2026-12-29", 18), "2026-12-29")
+        return max(self.dir.glob("status-*.md")).read_text()
+
     def old_folder(self):
         """A folder as the one-rule recorder left it: online rows and unnamed missed days."""
         with mock.patch.object(daily, "RULES", ("online",)):

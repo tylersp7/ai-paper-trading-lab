@@ -422,8 +422,11 @@ class Run:
         for name in RULES:
             try:
                 z = forward.score(self.log, series=SERIES, forecaster=name)
-                counts = (f"forecasts {z['resolved'] + z['unresolved']}, scored {z['resolved']} "
-                          f"of {z['needed']}, open {z['unresolved']}")
+                done, needed = z["resolved"], z["needed"]
+                of = (f"{done} of {needed}" if done < needed else
+                      f"{done}, past the {needed} a first reading needs")
+                counts = (f"forecasts {done + z['unresolved']}, scored {of}, "
+                          f"open {z['unresolved']}")
             except (ValueError, KeyError) as err:
                 counts = f"log cannot be counted: {err}"
             gaps = [x["day"] for x in missed if x.get("forecaster", "online") == name]
