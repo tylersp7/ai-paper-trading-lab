@@ -444,13 +444,34 @@ class NoInterimScore(unittest.TestCase):
                           now=at("2026-12-21", 22), reference_date="2026-12-22")
                 f.resolve(log, i + 1, 1.2 if i < 2 else 1.0, now=at("2026-12-31", 22),
                           reference_close=1.1)
-                out = io.StringIO()
-                with mock.patch.object(f, "MIN_RESOLVED", 2), contextlib.redirect_stdout(out):
-                    f._cli(["--log", log, "score", "--forecaster", "online"])
-                (z,) = json.loads(out.getvalue())
+                both = []
+                for extra in ([], ["--forecaster", "online"]):  # the README gives the plain form
+                    out = io.StringIO()
+                    with mock.patch.object(f, "MIN_RESOLVED", 2), contextlib.redirect_stdout(out):
+                        f._cli(["--log", log, "score", *extra])
+                    both.append(json.loads(out.getvalue()))
+                self.assertEqual(both[0], both[1])
+                (z,) = both[0]
+                if z["enough"]:
+                    self.assertIn("against the coin only, at 95%", z["verdict"])
+                    self.assertIn("not the pass reading in docs/RESEARCH-PLAN.md", z["verdict"])
                 self.assertEqual(z["resolved"], i + 1)
                 seen.append((z.get("read_at"), round(z.get("brier", -1), 4)))
         self.assertEqual(seen, [(None, -1), (2, 0.09), (2, 0.09), (4, 0.29), (4, 0.29)])
+
+    def test_the_first_scored_are_counted_not_the_first_logged(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            for i in range(3):
+                f.predict(log, "s", 1.0, "2026-12-21", f"2026-12-{23 + i}", 0.7, "online",
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+            # The first forecast is scored last, as when its rate is published late.
+            for forecast, close in ((2, 1.2), (3, 1.2), (1, 1.0)):
+                f.resolve(log, forecast, close, now=at("2026-12-31", 22), reference_close=1.1)
+            with mock.patch.object(f, "MIN_RESOLVED", 2):
+                z = f.score(log)
+            self.assertEqual((z["resolved"], z["read_at"]), (3, 2))
+            self.assertAlmostEqual(z["brier"], 0.09)
 
     def test_the_score_is_printed_from_the_minimum_on(self):
         for z in self.cli(1):

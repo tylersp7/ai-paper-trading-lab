@@ -805,6 +805,29 @@ class ThreeRules(Base):
         self.assertEqual(self.rows("resolution", "momentum-v1"), [])
         self.assertEqual(len(self.rows("resolution")), 1)
 
+    def test_a_rate_published_late_does_not_change_a_result_already_read(self):
+        def go(day, without=None):
+            keys = [k for k in sorted(daily.parse(history(day)), reverse=True) if k != without]
+            self.run_at(utc(day, 17), data=history(day, order=keys))
+
+        go("2026-12-14")
+        # The 15th is left out of the file, so the first forecast cannot be scored yet.
+        for day in ("2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"):
+            go(day, without="2026-12-15")
+        def read():
+            with mock.patch.object(forward, "MIN_RESOLVED", 3):
+                z = forward.score(self.dir / "forward_log.jsonl", series=daily.SERIES,
+                                  forecaster="online")
+            return z["resolved"], (z["read_at"], z["brier"])
+
+        scored, before = read()
+        self.assertEqual((scored, before[0]), (3, 3))
+        go("2026-12-23")  # the late rate arrives, and the oldest forecast is scored with it
+        scored, after = read()
+        self.assertEqual(scored, 5)
+        self.assertIn(1, [r["forecast"] for r in self.rows("resolution")])
+        self.assertEqual(after, before)
+
     def old_folder(self):
         """A folder as the one-rule recorder left it: online rows and unnamed missed days."""
         with mock.patch.object(daily, "RULES", ("online",)):
