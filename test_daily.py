@@ -170,6 +170,37 @@ class RepeatRun(Base):
         self.assertEqual(self.notes, [])
 
 
+class StrayRows(Base):
+    """A row typed by hand must never quietly stand in for the recorder's own."""
+
+    def typed(self, as_of, reference_date, resolves_on):
+        forward.predict(self.dir / "forward_log.jsonl", daily.SERIES, 1.1, as_of, resolves_on,
+                        0.9, "online", now=utc("2026-12-22", 16), reference_date=reference_date)
+
+    def mine(self):
+        return [r["as_of"] for r in self.rows() if r["note"] == daily.NOTE]
+
+    def test_a_typed_row_for_today_does_not_stop_the_recorders_own_and_is_reported_once(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.typed("2026-12-22", "2026-12-22", "2026-12-28")
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertEqual(self.mine(), ["2026-12-21", "2026-12-22"])
+        self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+        self.assertEqual(sum("did not write" in n for n in self.notes), 1)
+        self.assertIn("Rows the recorder did not write: 1",
+                      next(self.dir.glob("status-*.md")).read_text())
+
+    def test_a_typed_row_for_the_same_move_is_loud_and_the_day_counts_as_missed(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        self.typed("2026-12-22", "2026-12-23", "2026-12-24")
+        self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+        self.assertTrue(any("no online forecast for 2026-12-22" in n for n in self.notes))
+        self.run_at(utc("2026-12-23", 17), "2026-12-23")
+        self.assertEqual(self.missed(), ["2026-12-22"])
+        (why,) = [x["reason"] for x in self.lines("missed.jsonl") if x["forecaster"] == "online"]
+        self.assertIn("a hand-typed one was logged", why)
+
+
 class MissedDay(Base):
     def test_a_skipped_ecb_day_is_listed_once_and_never_forecast_later(self):
         self.run_at(utc("2026-12-21", 17), "2026-12-21")

@@ -90,7 +90,7 @@ The commands are an example with made-up closes; the test suite runs them as wri
 
 `score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, then shows the score of the first 250 scored until 500 have resolved and of the first 500 from then on, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
 
-The settings for paper accounts that would follow the three recorded rules are in [docs/PAPER-ACCOUNT.md](docs/PAPER-ACCOUNT.md). No script for them exists yet.
+The settings for paper accounts that would follow the three recorded rules are in [docs/PAPER-ACCOUNT.md](docs/PAPER-ACCOUNT.md). `paper.py` keeps them; see the daily recorder below.
 
 ## Daily recorder
 
@@ -153,4 +153,4 @@ launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
 
 **The pass reading.** `python3 -B reading.py --log ~/paper-lab-record/data/forward_log.jsonl` applies [the research plan](docs/RESEARCH-PLAN.md): each rule is judged on its first 250 scored results and, if extended, its first 500. Before that it prints only counts. It reads the log and changes nothing.
 
-**The paper accounts.** `python3 -B paper.py --log ~/paper-lab-record/data/forward_log.jsonl` keeps one pretend account per rule as [the locked settings](docs/PAPER-ACCOUNT.md) say. It saves nothing and places no order. Days are counted from 2027-01-05, the first day a position can be taken. Before a rule's reading it prints only counts of orders and days without one. When figures are due it shows them only with `--plan-in-force`, your statement that recording had not ended and the research plan had not lapsed.
+**The paper accounts.** `python3 -B paper.py --log ~/paper-lab-record/data/forward_log.jsonl` keeps one pretend account per rule as [the locked settings](docs/PAPER-ACCOUNT.md) say. It saves nothing and places no order. A row is taken as the recorder's when it carries the recorder's source note: a marker, not proof that the recorder wrote it. Days are counted from 2027-01-05, the first day a position can be taken. Before a rule's reading it prints only counts of orders and days without one. When figures are due it shows them only with `--plan-in-force`, your statement that recording had not ended and the research plan had not lapsed.

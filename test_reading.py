@@ -34,8 +34,8 @@ EVEN = pattern(10, 10, N)            # its own half is no better than a coin
 class Log:
     """A made-up log in the recorder's format. Every price move goes up, so p near 1 is right."""
 
-    def __init__(self, path):
-        self.path, self.rows, self.forecasts = Path(path), [], 0
+    def __init__(self, path, note=daily.NOTE):
+        self.path, self.rows, self.forecasts, self.note = Path(path), [], 0, note
 
     def add(self, **record):
         record["prev_hash"] = self.rows[-1]["hash"] if self.rows else forward.GENESIS
@@ -48,7 +48,8 @@ class Log:
         ref, out = d + timedelta(days=1), d + timedelta(days=2)
         self.add(kind="forecast", id=self.forecasts, logged_at=f"{d}T17:00:00Z", series=series,
                  forecaster=rule, as_of=str(d), prior_close=1.0, reference_date=str(ref),
-                 resolves_on=str(out), p_up=p, baseline_p=0.5, demo=demo, note="", question="q")
+                 resolves_on=str(out), p_up=p, baseline_p=0.5, demo=demo, note=self.note,
+                 question="q")
         return self.forecasts, out
 
     def resolve(self, made, outcome=1):
@@ -415,6 +416,30 @@ class Command(Case):
     def test_a_missing_file_is_refused_not_read_as_empty(self):
         with self.assertRaisesRegex(ValueError, "no file at"):
             self.run_cli()
+
+
+class Strays(Case):
+    def said(self, note):
+        log = Log(self.path, note)
+        for i in range(3):
+            for made in [log.forecast("online", i, 0.6), log.forecast("base-rate-v1", i, 0.5)]:
+                log.resolve(made)
+        log.forecast("online", 3, 0.6)  # not scored yet, so not counted
+        log.save()
+        with mock.patch.object(reading, "_rows", wraps=reading._rows) as reads, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            reading.main(["--log", str(self.path)])
+        self.assertEqual(reads.call_count, 1)  # a run writing between two reads could differ
+        return self.read(), out.getvalue().splitlines()
+
+    def test_results_from_rows_the_recorder_did_not_write_are_counted_and_change_nothing(self):
+        typed, said = self.said("")
+        plain, clean = self.said(daily.NOTE)
+        self.assertEqual(typed, plain)
+        line = "Scored results from rows the recorder did not write: 6."
+        self.assertIn(line, said)
+        said.remove(line)
+        self.assertEqual(said, clean)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,15 @@ def _values(rows):
     return coin, paired
 
 
+def unnoted(rows):
+    """How many scored results come from rows without the recorder's note. A count only:
+    every rule is still judged on all its rows."""
+    typed = {r["id"] for r in rows if r["kind"] == "forecast" and not r["demo"]
+             and r["series"] == daily.SERIES and r["forecaster"] in daily.RULES
+             and not daily.recorders(r)}
+    return sum(r["kind"] == "resolution" and r["forecast"] in typed for r in rows)
+
+
 def _compare(values, boots):
     d = history_test.difference(values, boots)  # the history test's own pass mark
     # An end or a half that is exactly zero must not be settled by rounding dust.
@@ -91,10 +100,13 @@ def _rows(path):
     return rows
 
 
-def read_rules(path, boots=history_test.BOOTS):
+def read_rules(path, boots=history_test.BOOTS, seen=None):
     """One reading per recorded rule. Refuses a log that fails verification."""
     try:
-        coin, paired = _values(_rows(path))
+        rows = _rows(path)
+        if seen is not None:
+            seen.extend(rows)  # so a caller counts the very rows that were read
+        coin, paired = _values(rows)
     except (AttributeError, IndexError, KeyError, RecursionError, TypeError) as err:
         raise ValueError(f"{path} or the head.json beside it is not the recorder's file "
                          f"({type(err).__name__})") from None
@@ -146,9 +158,13 @@ def main(argv=None):
     log = Path(a.log).expanduser()
     if not log.is_file():
         raise ValueError(f"no file at {a.log}")
-    for found in read_rules(log):
+    rows = []
+    for found in read_rules(log, seen=rows):
         for line in _lines(found):
             print(line)
+    typed = unnoted(rows)
+    if typed:
+        print(f"Scored results from rows the recorder did not write: {typed}.")
     print("Paper research only, not advice. The rules are in docs/RESEARCH-PLAN.md.")
     return 0
 

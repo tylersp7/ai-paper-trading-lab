@@ -114,30 +114,43 @@ def _money(x):
 
 
 def _probs(rows, rule):
-    """({the day a position is taken: p_up}, lines naming any row left out) for one rule.
+    """For one rule: {the day a position is taken: p_up}, the lines naming rows left out,
+    and the days whose forecast is a typed row.
 
-    A row that cannot be the day's forecast (not made for the previous ECB day, or a
-    second one for that day) is left out if it was typed by hand, which is told by the
-    recorder's source note being absent. A row carrying that note is never left out:
-    the script refuses instead, so no forecast the recorder wrote can be hidden."""
-    probs, left = {}, []
+    A row not made for the previous ECB day, or a second one for a day, is left out if it
+    was typed by hand, and the recorder's row replaces a typed one that came first. A
+    typed row is told by the recorder's note being absent. A row carrying that note is
+    never left out: the script refuses instead, so no forecast the recorder wrote can be
+    hidden."""
+    probs, left, typed = {}, [], set()
+
+    def leave_out(day, why):
+        left.append(f"  A hand-typed row for {day} is left out of this account: {why}.")
+
     for r in rows:
         if (r["kind"] != "forecast" or r["demo"] or r["series"] != daily.SERIES
                 or r["forecaster"] != rule or r["as_of"] < START):
             continue
-        day = r["reference_date"]
+        day, own = r["reference_date"], daily.recorders(r)
         if daily._step(date.fromisoformat(day), -1).isoformat() != r["as_of"]:
             why = "it was not made for the previous ECB day"
-        elif day in probs:
-            why = "another forecast for that day came first"
-        else:
+        elif day not in probs:
             probs[day] = r["p_up"]
+            if not own:
+                typed.add(day)
             continue
-        if r["note"] == daily.NOTE:
+        elif own and day in typed:
+            probs[day] = r["p_up"]
+            typed.discard(day)
+            leave_out(day, "the recorder's own row for that day is used")
+            continue
+        else:
+            why = "another forecast for that day came first"
+        if own:
             raise ValueError(f"{rule}: the recorder's row for {day} cannot be used ({why}); "
                              "the log needs a reviewed look")
-        left.append(f"  A hand-typed row for {day} is left out of this account: {why}.")
-    return probs, left
+        leave_out(day, why)
+    return probs, left, typed
 
 
 def report(log, in_force, boots=history_test.BOOTS):
@@ -147,7 +160,7 @@ def report(log, in_force, boots=history_test.BOOTS):
     rows, rates, out = reading._rows(log), _rates(log), []
     first = forward.MIN_RESOLVED
     for rule in daily.RULES:
-        probs, left = _probs(rows, rule)
+        probs, left, typed = _probs(rows, rule)
         read_at, outcome = found[rule]["read_at"], found[rule]["outcome"]
         sizes = [s for s in (first, 2 * first) if read_at and s <= read_at]
         days = {s: reading_day(rows, rule, s) for s in sizes}
@@ -156,6 +169,8 @@ def report(log, in_force, boots=history_test.BOOTS):
         out.append(f"{rule}: orders {counts['orders']}, "
                    f"days without an order {counts['quiet']}.")
         out.extend(left)
+        out.extend(f"  A hand-typed row for {day} is used in this account."
+                   for day in sorted(typed) if day in rates and (closed is None or day < closed))
         if sizes and not in_force:
             out.append("  Figures are due and hidden. The page hides them for good if "
                        "recording ended or the research plan lapsed before the rule's last reading; "

@@ -35,6 +35,11 @@ RATE_RANGE = (0.5, 2.0)  # EUR/USD has stayed well inside this since 1999
 DEFAULT_DIR = Path.home() / "paper-lab-record" / "data"
 
 
+def recorders(row):
+    """True for a forecast row carrying the recorder's note. A marker, not proof."""
+    return row.get("note") == NOTE
+
+
 def _easter(year):
     a, b, c = year % 19, year // 100, year % 100
     h = (19 * a + b - b // 4 - (8 * b + 13) // 25 + 15) % 30
@@ -292,6 +297,16 @@ class Run:
             today = expected_day(self.clock()).isoformat()
             head["since"] = {x: today for x in RULES if x != "online"}
             _write_json(self.head, head)
+        self.report_strays()
+
+    def report_strays(self):
+        """Name, once each, a row the recorder did not write. The status file keeps count."""
+        known = {text for _, _, text in _read_errors(self.dir / "errors.jsonl")[0]}
+        for r in self.forecasts():
+            message = (f"a row the recorder did not write is in the log: forecast {r['id']} "
+                       f"({r['forecaster']}, for {r['as_of']})")
+            if not recorders(r) and message not in known:
+                self.problem(message)
 
     def save_head(self):
         """Never remember a log that does not verify: the documented repair trims its end."""
@@ -312,7 +327,9 @@ class Run:
         now = self.clock()
         head = json.loads(self.head.read_text())
         starts = {x: head["since"].get(x, head["start"]) for x in RULES}
-        have = {(r["forecaster"], r["as_of"]) for r in self.forecasts()}
+        rows = self.forecasts()
+        have = {(r["forecaster"], r["as_of"]) for r in rows if recorders(r)}
+        typed = {(r["forecaster"], r["as_of"]) for r in rows if not recorders(r)}
         have |= {(x.get("forecaster", "online"), x["day"])
                  for x in _read_lines(self.dir / "missed.jsonl")}
         d = date.fromisoformat(min(starts.values()))
@@ -320,11 +337,17 @@ class Run:
             day = d.isoformat()
             names = [x for x in RULES if starts[x] <= day and (x, day) not in have]
             if names:
-                reason = "no forecast was logged before 12:00 UTC on the next ECB day"
+                late = "before 12:00 UTC on the next ECB day"
+                reasons = {}
                 for name in names:
+                    reason = (f"the recorder logged no forecast {late}; a hand-typed one was "
+                              "logged" if (name, day) in typed else
+                              f"no forecast was logged {late}")
                     _add_line(self.dir / "missed.jsonl",
                               dict(day=day, forecaster=name, reason=reason))
-                self.problem(f"missed day {d} for {', '.join(names)}: {reason}")
+                    reasons.setdefault(reason, []).append(name)
+                for reason, who in reasons.items():
+                    self.problem(f"missed day {d} for {', '.join(who)}: {reason}")
             d = _step(d, 1)
 
     def keep_rates(self, data):
@@ -377,7 +400,8 @@ class Run:
         A rule that fails is reported and costs no other rule its row."""
         now = self.clock()
         d = expected_day(now)
-        have = {r["forecaster"] for r in self.forecasts() if r["as_of"] == d.isoformat()}
+        have = {r["forecaster"] for r in self.forecasts()
+                if r["as_of"] == d.isoformat() and recorders(r)}
         todo = [x for x in RULES if x not in have]
         if not todo:
             return
@@ -432,6 +456,12 @@ class Run:
             gaps = [x["day"] for x in missed if x.get("forecaster", "online") == name]
             lines.append(f"- {name}: {counts}, missed days {len(gaps)}"
                          + (": " + ", ".join(gaps) if gaps else ""))
+        try:
+            strays = sum(not recorders(r) for r in self.forecasts())
+        except (OSError, ValueError, KeyError):
+            strays = 0  # the lines above already say the log cannot be counted
+        if strays:
+            lines.append(f"Rows the recorder did not write: {strays}")
         entries, damaged = _read_errors(self.dir / "errors.jsonl")
         errors = [(at, text) for when, at, text in entries
                   if when.isocalendar()[:2] == (year, week)]
