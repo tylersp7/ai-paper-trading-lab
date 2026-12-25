@@ -266,9 +266,11 @@ def _score_rows(rows, series, forecaster, include_demo):
         used = closed[:MIN_RESOLVED * (2 if len(closed) >= 2 * MIN_RESOLVED else 1)]
     b = h.brier_report(used)
     diffs = [(x["probability_up"] - x["outcome"]) ** 2 - 0.25 for x in used]
+    if len(closed) < MIN_RESOLVED:  # no caller reads a score before the minimum
+        b, diffs = None, []
     out = dict(series=series, forecaster=forecaster, resolved=len(closed),
-               unresolved=len(mine) - len(closed), brier=b["brier"],
-               baseline_brier=0.25 if closed else None, skill=b["skill"], report=b,
+               unresolved=len(mine) - len(closed), brier=b and b["brier"],
+               baseline_brier=b and 0.25, skill=b and b["skill"], report=b,
                needed=MIN_RESOLVED, enough=len(closed) >= MIN_RESOLVED,
                interval=h.block_bootstrap_ci(diffs, 5, seed=1) if len(diffs) >= 10 else None)
     if out["enough"]:
