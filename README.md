@@ -98,7 +98,7 @@ One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxr
 
 - A forecast for day D is refused after 12:00 UTC on the next ECB day. A rule's day with no forecast goes in `missed.jsonl` and is never filled in later; a second run the same day retries only the rules that have none. A Mac that was off reports it at its next run. Days are listed only after a downloaded file confirms today's date, so a clock set ahead lists no future day. A clock wrong by hours, or ahead over a weekend, can still list a day early. On a first run with the clock set back, a later good run can list days from before the recorder began.
 - ECB days are weekdays except 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December. An extra closing day would show up as a failed check.
-- `head.json` holds the log's row count and last hash, and the hash of `rates.json`. Do not edit the folder by hand; a run refuses files that no longer match.
+- `head.json` holds the log's row count and last hash, and the hash of `rates.json`. Do not edit the folder by hand; a run refuses files that no longer match. Never run `forward.py resolve` or `predict` by hand on the recorder's log: the pass reading counts forecasts in the order they were scored, and a hand-run command can change that order or add a row the rules did not make.
 - A notification that could not be shown is tried once more at the next run.
 - The status file cannot show a folder that cannot be created or a program that cannot start (the notification says so; `run.log` holds the error of a program that cannot start), and days missed while the Mac was offline appear only at the next good run.
 

@@ -15,7 +15,7 @@ Say what you would actually do with the output, in writing, before looking at an
 | Gate | What must be true | Today |
 | --- | --- | --- |
 | 1 Honest tools | Probes show no peeking at the future, no label leakage, costs charged | Met on the fixture (`hygiene.py`) |
-| 2 Forward forecasts | At least 250 resolved forecasts, logged before the outcome, on one series chosen in advance, with an interval that clears a coin flip | 0 of 250 |
+| 2 Forward forecasts | At least 250 resolved forecasts, logged before the outcome, on one series chosen in advance, that meet [the research plan](RESEARCH-PLAN.md)'s pass rule, which asks more than beating a coin flip | 0 of 250 |
 | 3 Repeat | The same result in both halves of the log, and again on a second period | Not started |
 | 4 Costs | Break-even cost at least twice the real all-in cost of trading, including spread, fees and taxes | Not measurable yet |
 | 5 Trial count | Every rule and setting ever tried is in the ledger and the winner is quoted as "1 of N" | Ledger started; earlier tuning was not logged |

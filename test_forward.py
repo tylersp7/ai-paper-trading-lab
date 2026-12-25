@@ -355,13 +355,18 @@ class Score(LogCase):
         self.predict(p=0.8, resolves="2026-12-24")  # id 3, unresolved
         f.resolve(self.path, 1, 101.0, at("2026-12-22", 22))
         f.resolve(self.path, 2, 99.0, at("2026-12-23", 22))
-        z = f.score(self.path)
+        with mock.patch.object(f, "MIN_RESOLVED", 2):
+            z = f.score(self.path)
         self.assertEqual((z["resolved"], z["unresolved"]), (2, 1))
         self.assertAlmostEqual(z["brier"], (0.04 + 0.64) / 2)
         self.assertAlmostEqual(z["baseline_brier"], 0.25)
         self.assertLess(z["skill"], 0)
+        z = f.score(self.path)  # 2 of 250: a Python caller reads no score either
         self.assertFalse(z["enough"])
         self.assertIn("too few", z["verdict"])
+        for found in (z, *f.score_all(self.path).values()):
+            self.assertEqual([found[k] for k in ("brier", "baseline_brier", "skill", "interval",
+                                                 "report")], [None] * 5)
 
     def test_two_forecasters_do_not_pool_toward_the_gate(self):
         with mock.patch.object(f, "MIN_RESOLVED", 4):
