@@ -411,6 +411,33 @@ class Score(LogCase):
             self.assertNotEqual(row.get("series"), "fixture demo")
 
 
+class NoInterimScore(unittest.TestCase):
+    def cli(self, needed):
+        with tempfile.TemporaryDirectory() as d:
+            log = str(Path(d) / "log.jsonl")
+            for who in ("online", "reversal-v1"):
+                f.predict(log, "s", 1.0, "2026-12-21", "2026-12-23", 0.7, who,
+                          now=at("2026-12-21", 22), reference_date="2026-12-22")
+            for i in (1, 2):
+                f.resolve(log, i, 1.2, now=at("2026-12-23", 22), reference_close=1.1)
+            out = io.StringIO()
+            with mock.patch.object(f, "MIN_RESOLVED", needed), contextlib.redirect_stdout(out):
+                f._cli(["--log", log, "score"])
+            return json.loads(out.getvalue())
+
+    def test_nothing_about_the_score_is_printed_before_the_minimum(self):
+        results = self.cli(250)
+        self.assertEqual(len(results), 2)
+        for z in results:
+            self.assertEqual(set(z), {"series", "forecaster", "resolved", "unresolved", "needed",
+                                      "enough", "verdict"})
+            self.assertIn("too few", z["verdict"])
+
+    def test_the_score_is_printed_from_the_minimum_on(self):
+        for z in self.cli(1):
+            self.assertAlmostEqual(z["brier"], 0.09)
+
+
 class ReadmeWorkflow(unittest.TestCase):
     """Run the commands in README.md exactly as written, with an injected clock."""
 

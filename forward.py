@@ -346,6 +346,9 @@ def _cli(argv, now=None):
             out = list(score_all(a.log).values()) or [score(a.log)]
         for z in out:
             z.pop("report")
+            if not z["enough"]:  # nobody reads a score before the minimum
+                for key in ("brier", "baseline_brier", "skill", "interval"):
+                    z.pop(key)
     elif a.cmd == "verify":
         out = verify(a.log) or "ok: chain and clock order intact"
     else:

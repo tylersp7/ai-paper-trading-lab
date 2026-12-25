@@ -232,6 +232,8 @@ def main(argv=None):
     ap.add_argument("--file", required=True, help="the saved ECB history XML file")
     ap.add_argument("--downloaded", required=True, help="download date, YYYY-MM-DD")
     a = ap.parse_args(argv)
+    if not Path(a.file).is_file():
+        raise ValueError(f"no file at {a.file}")
     run(a.file, a.downloaded)
     print(f"written: {RESULT}")
     return 0
@@ -240,5 +242,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ValueError as err:
+    except (OSError, ValueError) as err:
         sys.exit(f"refused: {err}")

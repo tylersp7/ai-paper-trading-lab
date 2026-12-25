@@ -1,12 +1,12 @@
 # Paper Lab research plan
 
-Status: draft v1, 2026-12-19. Paper only. No broker, account, order interface or paid data. No schedule is switched on. This plan gives no investment advice to anyone.
+Status: draft v1, 2026-12-19, updated 2026-12-24. Paper only. No broker, account, order interface or paid data. No schedule is switched on. This plan gives no investment advice to anyone.
 
 ## Question
 
 Can a simple, frozen rule forecast the next move of a public price series better than a coin flip, and then beat a plain fixed allocation **after realistic costs**, on data it has never seen?
 
-Today the answer is unknown. The lab holds 30 invented bars, so it has no forward evidence at all. It is a method test bench, and every number in it is an input to a simulation.
+Today the answer is unknown. There is no forward evidence yet. The lab's 30 invented bars are a method test bench, and their numbers are inputs to a simulation. The one result on real rates is [the history test](HISTORY-TEST.md), which is weaker evidence than a forward record.
 
 ## Hypotheses
 
@@ -20,8 +20,8 @@ Today the answer is unknown. The lab holds 30 invented bars, so it has no forwar
 | Phase | Work | Status |
 | --- | --- | --- |
 | 0 Hygiene | Trial ledger, look-ahead / leakage / cost probes, block-bootstrap interval, break-even cost, Brier split, first-period peak test (`hygiene.py`) | built |
-| 1 Forward log | Hash-chained forecast log on one public series (`forward.py`), recorded daily by `daily.py` | built; log empty; not scheduled |
-| 2 Historical replay | Freeze rules by commit, replay on free public data, score a sealed final interval once | needs hub review before any fetch |
+| 1 Forward log | Hash-chained forecast log on one public series (`forward.py`), recorded daily by `daily.py` | built for three rules; log empty; not scheduled |
+| 2 Historical replay | Freeze rules by commit, replay on free public data, score a sealed final interval once | not run for H2 and H3; the history test of four frozen rules was run once on 2026-12-24 |
 | 3 Decision gate | Re-read `docs/PERSONAL-USE.md` against the evidence | after phase 1 reaches its minimum |
 
 Nothing in phase 2 or 3 starts early because phase 1 looks good. Phase 1 is recorded by a script with no AI in it (`daily.py`). Its timer file is in the repository and is switched on only by the owner, after a dry week run by hand into a throwaway folder.
@@ -40,18 +40,19 @@ Terms are as I understand them and are **not verified**. Read each provider's cu
 | Stooq daily CSV | Index and equity histories | No clear licence found (low) | Mostly current listings: biased |
 | Yahoo Finance (unofficial) | Daily prices | Personal use only, no stable API (low) | Current tickers only; adjusted closes are revised later, so not point in time |
 
-Recommended first fetch for phase 2, if any: a French series. FRED's terms bar storing its content. Avoid any source that adjusts history retroactively.
+The first fetch was the ECB history file, for the history test below. For any further phase 2 work, a French series is the candidate. FRED's terms bar storing its content. Avoid any source that adjusts history retroactively.
 
 ## Pre-registered criteria (fixed before the first forward row)
 
 - **One series.** The ECB euro/dollar reference rate, named before row 1; it is recorded in the log's first note. No later change.
-- **Changed 2026-12-24, before the first real row and before any real rate was seen:** four frozen rules are registered, listed under "History test and four rules". Only `online` is recorded today (`daily.py`). Each of the other three starts its own count at the first row a later reviewed change logs for it.
+- **Changed 2026-12-24, before the first real row and before any real rate was seen:** four frozen rules are registered, listed under "History test and four rules". `daily.py` records `online`, `reversal-v1` and `base-rate-v1`; `momentum-v1` is left out after the history test. Each starts its own count at the first row logged for it.
 - *Previous wording (2026-12-19), kept for the record:* **One forecaster per frozen rule.** The online rule as committed at the head that adds this plan. Any change to a threshold, lookback or rule is a new trial in `trials.jsonl` and a new forecaster name, and its forward count restarts at zero.
 - **Minimum before any reading:** 250 resolved forward forecasts **for one series and one forecaster name**; counts never pool across series or rule versions. Below that `forward.py score` says "too few" and nobody quotes the number.
 - **Success of H1:** at 250 or more, the 95% block-bootstrap interval for (model Brier − 0.25) lies wholly below zero, and both halves of the log (first and second 125) have the same sign. *(The 95% here was replaced on 2026-12-24, before the first row: see "Live counting".)*
-- **Extend once:** if the interval includes zero at 250, continue to 500. If it still includes zero, stop the forecast line and record a negative result.
-- **Stop at once** if the interval lies wholly above zero (worse than a coin) at any n ≥ 250.
-- **H2 and H3** are judged only once, on one sealed final interval, with the trial count N printed beside any winner. A result that needs a rule chosen after the fact fails.
+- **Extend once** (changed by Tyler on 2026-12-25 at 01:42:48 UTC, 2026-12-24 local, before any live row): at 250 resolved, if no comparison of the rule is wholly above zero and at least one is still undecided, continue to 500. At 500, anything short of a full pass stops with no result. A comparison is the rule against the coin and, except for `base-rate-v1`, against `base-rate-v1`; it is undecided when it neither passes (whole interval below zero, both halves below zero) nor lies wholly above zero.
+- **Stop at once** if a comparison lies wholly above zero at any n ≥ 250.
+- *Previous wording of the two lines above:* extend if the interval includes zero at 250, and stop with a negative result if it still does at 500; stop at once if it lies wholly above zero.
+- **H2 and H3** are judged only once, on one sealed final interval, with the trial count N printed beside any winner. The ECB rates from 2019 to 2026 have been seen by the history test and cannot be that interval. A result that needs a rule chosen after the fact fails.
 - **Time box:** review at six months; the plan lapses unless re-approved.
 
 ## Costs and uncertainty
@@ -93,8 +94,8 @@ All four give the probability that the close on D+2 is above the close on D+1, u
 
 ### Live counting
 
-- Today only `online` is recorded. Each rule, once recorded, has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
+- Three rules are recorded. Each has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
 - The same corrected pass mark applies: ten comparisons at 99.5% each, with the pairs taken on days both rules forecast. Success, the extension to 500 and the stop rule all read the 99.5% interval. The 95% interval that `forward.py score` prints is not the pass mark.
-- **Decided by Tyler on 2026-12-25 at 01:22:48 UTC (2026-12-24 local), decided before the run:** a live rule must beat both the coin flip and `base-rate-v1`, the usual share of rising days, as a history pass must (`base-rate-v1` itself is compared with the coin only). Tyler also confirmed that success, the extension to 500 and the stop for doing worse than a coin all read the 99.5% interval.
-- The 250, extend-to-500, stop and time-box rules above are otherwise unchanged.
+- **Decided by Tyler on 2026-12-25 at 01:22:48 UTC (2026-12-24 local), before the history run** (this line was committed after the run, so the order rests on the project's private work record, not on this repository's history): a live rule must beat both the coin flip and `base-rate-v1`, the usual share of rising days, as a history pass must (`base-rate-v1` itself is compared with the coin only). Tyler also confirmed that success, the extension to 500 and the stop for doing worse than a coin all read the 99.5% interval.
+- The 250 minimum, the extension and stop rules above and the time box apply to each rule.
 

@@ -88,19 +88,19 @@ python3 -B forward.py verify
 
 The commands are an example with made-up closes; the test suite runs them as written. Run `resolve` on or after the resolution date. Writes take a file lock (`fcntl`, so Unix only), and the clock is read inside it, so two overlapping runs get distinct ids and honest timestamps. A log whose last line has lost its newline is refused.
 
-`score` refuses a log that fails `verify`, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
+`score` refuses a log that fails `verify`, prints no score for a name until 250 of its forecasts have resolved, scores each series and forecaster name separately (a rule change is a new forecaster name; one price move can be logged once per forecaster, however the as-of date is chosen), and says "too few" until 250 forecasts have resolved within one of them. For hand-run entries, commit `forward_log.jsonl` after each one: deleting the last line is not detectable from the file alone, but git history is.
 
 ## Daily recorder
 
-`daily.py` records one paper forecast a day on the European Central Bank's euro/dollar reference rate, with no AI in the run. Source: ECB statistics. The rates are published for information only; nothing here is for transactions or advice.
+`daily.py` records one paper forecast a day for each of three frozen rules on the European Central Bank's euro/dollar reference rate, with no AI in the run. The rules are `online`, `reversal-v1` and `base-rate-v1`, described in [the research plan](docs/RESEARCH-PLAN.md); `momentum-v1` is left out after [the history test](docs/HISTORY-TEST.md). Each has its own count. Source: ECB statistics. The rates are published for information only; nothing here is for transactions or advice.
 
-One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml), keeps a compressed copy, checks it, logs at most one forecast, scores the forecasts whose outcome is out and writes `status-<year>-W<week>.md` (rows, missed days, errors; no score). Running it twice is safe. It shows a Mac notification when a check fails, a forecast is refused, a day is missed or a past rate changed.
+One run downloads the [ECB history file](https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml), keeps a compressed copy, checks it, logs at most one forecast per rule, scores the forecasts whose outcome is out and writes `status-<year>-W<week>.md` (rows and missed days per rule, errors; no score). Running it twice is safe. It shows a Mac notification when a check fails, a forecast is refused, a day is missed or a past rate changed.
 
-- A forecast for day D is refused after 12:00 UTC on the next ECB day. A day with no forecast goes in `missed.jsonl` and is never filled in later. A Mac that was off reports it at its next run. Days are listed only after a downloaded file confirms today's date, so a clock set ahead lists no future day. A clock wrong by hours, or ahead over a weekend, can still list a day early.
+- A forecast for day D is refused after 12:00 UTC on the next ECB day. A rule's day with no forecast goes in `missed.jsonl` and is never filled in later; a second run the same day retries only the rules that have none. A Mac that was off reports it at its next run. Days are listed only after a downloaded file confirms today's date, so a clock set ahead lists no future day. A clock wrong by hours, or ahead over a weekend, can still list a day early. On a first run with the clock set back, a later good run can list days from before the recorder began.
 - ECB days are weekdays except 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December. An extra closing day would show up as a failed check.
 - `head.json` holds the log's row count and last hash, and the hash of `rates.json`. Do not edit the folder by hand; a run refuses files that no longer match.
 - A notification that could not be shown is tried once more at the next run.
-- The status file cannot show a folder that cannot be created or a program that cannot start (only the notification does), and days missed while the Mac was offline appear only at the next good run.
+- The status file cannot show a folder that cannot be created or a program that cannot start (the notification says so; `run.log` holds the error of a program that cannot start), and days missed while the Mac was offline appear only at the next good run.
 
 **Repair a half-written line.** A power cut during a write can leave the log ending in part of a line, and every run then refuses it. In the data folder, keep a copy, then drop only the unfinished end:
 
@@ -111,7 +111,7 @@ python3 -B -c 'import pathlib; p = pathlib.Path("forward_log.jsonl"); b = p.read
 
 The next run logs that day again if it is still in time, or lists it as missed. If a run still refuses the log, stop and keep both files.
 
-**If `rates.json` does not match.** A run refuses when `rates.json` was changed or removed. Put back an earlier copy from a backup (Time Machine, for example); the run accepts it only if its hash is the one `head.json` holds, which `shasum -a 256 rates.json` shows. Without such a copy, stop the timer, keep the whole folder and get a reviewed fix. Do not edit `head.json`, and do not start a new log to get past it.
+**If `rates.json` does not match.** A run refuses when `rates.json` was changed or removed. First copy the current file aside, if there is one. Then put back a copy from a backup (Time Machine, for example) made after the last run that changed it, which is normally the last good run of an ECB day; the run accepts it only if its hash is the one `head.json` holds, which `shasum -a 256 rates.json` shows. Without such a copy, stop the timer, keep the whole folder and get a reviewed fix. Do not edit `head.json`, and do not start a new log to get past it.
 
 **Dry week.** Run it by hand into a throwaway folder, on five ECB days, after 10:00 Denver (the rate is out by then):
 
@@ -141,4 +141,4 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tylersp7.paperlab.da
 launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
 ```
 
-**Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. Do not run `forward.py score` on this log before 250 forecasts have resolved: it prints a score at any count, and nobody reads one before then.
+**Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. `python3 -B forward.py --log ~/paper-lab-record/data/forward_log.jsonl score` says "too few" and prints no score until a rule has 250 resolved forecasts.
