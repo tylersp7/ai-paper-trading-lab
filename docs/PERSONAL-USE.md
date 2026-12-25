@@ -25,7 +25,7 @@ Say what you would actually do with the output, in writing, before looking at an
 
 ## How much data that really means
 
-- **Forecasts.** 250 forecasts can only reveal a large edge. At the research plan's 99.5% mark, a small, real edge could need about 3,150 forecasts for an even chance of showing (a computation on made-up inputs). One forecast a day is about a year for 250 and about twelve years for 3,150.
+- **Forecasts.** 250 forecasts can only reveal a large edge. At the research plan's 99.5% mark, a rule that says 55% or 45% needs, for an even chance of showing, about 3,120 forecasts if it is truly right 55 times in 100, or about 770 if right 57.5 times; for an 80% chance, about 5,270 and 1,300 (computed from a formula). One forecast a day is about a year for 250, about 3 and 5 years for 770 and 1,300, and about 12 and 21 years for 3,120 and 5,270.
 - *Previous wording, kept for the record (corrected 2026-12-24, wording only; no rule changes):* A small, real edge could need about 1,600 (my arithmetic, unverified). One forecast a day is about a year for 250 and about six years for 1,600.
 - **Returns.** A common rule of thumb: the years needed to tell a strategy from luck are about (2 ÷ its yearly return-to-risk ratio) squared. A ratio of 1.0 needs about 4 years; 0.5 needs about 16. This is textbook arithmetic and assumes steady, independent returns, which markets are not.
 - **Bad times.** A year with no large fall tells you little about the next one. You cannot schedule a crash, so the sample may take longer than the arithmetic says.
