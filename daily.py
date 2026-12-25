@@ -294,6 +294,10 @@ class Run:
             _write_json(self.head, head)
 
     def save_head(self):
+        """Never remember a log that does not verify: the documented repair trims its end."""
+        bad = forward.verify(self.log)
+        if bad:
+            raise ValueError("log fails verification, head.json not updated: " + "; ".join(bad))
         head, rows = json.loads(self.head.read_text()), forward.read(self.log)
         head.update(rows=len(rows), last_hash=rows[-1]["hash"] if rows else forward.GENESIS)
         _write_json(self.head, head)

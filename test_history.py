@@ -5,6 +5,7 @@ import json
 import math
 import tempfile
 import subprocess
+import sys
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -262,6 +263,20 @@ class Provenance(unittest.TestCase):
         with mock.patch.object(t, "ROOT", self.dir), \
                 self.assertRaisesRegex(ValueError, "code commit"):
             t.code_commit()
+
+    def test_a_file_that_cannot_be_read_is_refused_without_a_traceback(self):
+        # A copy with no result yet, so the run gets as far as reading the file.
+        for code in ROOT.glob("*.py"):
+            (self.dir / code.name).write_text(code.read_text())
+        source = self.dir / "h.xml"
+        source.write_text("x")
+        source.chmod(0)
+        done = subprocess.run([sys.executable, "-B", str(self.dir / "history_test.py"), "--file",
+                               str(source), "--downloaded", "2026-12-24"],
+                              capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(done.stderr.startswith("refused: "), done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
 
     def test_a_wrong_file_path_is_refused_in_words(self):
         with self.assertRaisesRegex(ValueError, "no file at"):

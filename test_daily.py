@@ -758,6 +758,53 @@ class ThreeRules(Base):
         self.assertEqual([len(self.rows("resolution", x)) for x in self.NAMES], [0, 1, 1])
         self.assertTrue(any("online" in n and "disk" in n for n in self.notes))
 
+    def test_a_row_cut_by_a_full_disk_is_not_remembered_and_the_repair_works(self):
+        for cut in self.NAMES:
+            with self.subTest(cut=cut):
+                self.setUp()
+                self.run_at(utc("2026-12-21", 17), "2026-12-21")
+                before = self.log_bytes()
+                real = forward.predict
+
+                def full(path, *a, **kw):
+                    real(path, *a, **kw)
+                    if a[5] == cut:  # the row lands without its newline
+                        Path(path).write_bytes(Path(path).read_bytes()[:-1])
+                        raise OSError(28, "No space left")
+
+                with mock.patch.object(forward, "predict", full):
+                    self.assertEqual(self.run_at(utc("2026-12-22", 17), "2026-12-22"), 1)
+                log = self.log_bytes()
+                self.assertFalse(log.endswith(b"\n"))
+                # The repair the README documents: drop only the unfinished end.
+                kept = log[:log.rfind(b"\n") + 1]
+                (self.dir / "forward_log.jsonl").write_bytes(kept)
+                self.assertEqual(self.run_at(utc("2026-12-22", 19), "2026-12-22"), 0)
+                self.assertTrue(self.log_bytes().startswith(kept))
+                self.assertTrue(kept.startswith(before))
+                self.assertEqual([len(self.rows(rule=x)) for x in self.NAMES], [2, 2, 2])
+                self.assertEqual(forward.verify(self.dir / "forward_log.jsonl"), [])
+
+    def test_a_rate_that_never_appeared_is_reported_for_every_forecast_waiting_on_it(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        keys = [k for k in sorted(daily.parse(history("2026-12-23")), reverse=True)
+                if k != "2026-12-22"]
+        self.notes.clear()
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), data=history("2026-12-23", order=keys)), 1)
+        self.assertIn("cannot score forecast 1 (online), 2 (reversal-v1), 3 (base-rate-v1): "
+                      "a rate is absent", self.notes)
+        self.assertEqual([self.rows("resolution", x) for x in self.NAMES], [[], [], []])
+
+    def test_a_row_of_another_rule_in_the_log_is_left_alone(self):
+        self.run_at(utc("2026-12-21", 17), "2026-12-21")
+        forward.predict(self.dir / "forward_log.jsonl", daily.SERIES, 1.1, "2026-12-21",
+                        "2026-12-23", 0.55, "momentum-v1", now=utc("2026-12-21", 18),
+                        reference_date="2026-12-22")
+        self.run_at(utc("2026-12-22", 17), "2026-12-22")
+        self.assertEqual(self.run_at(utc("2026-12-23", 17), "2026-12-23"), 0)
+        self.assertEqual(self.rows("resolution", "momentum-v1"), [])
+        self.assertEqual(len(self.rows("resolution")), 1)
+
     def old_folder(self):
         """A folder as the one-rule recorder left it: online rows and unnamed missed days."""
         with mock.patch.object(daily, "RULES", ("online",)):
@@ -776,6 +823,8 @@ class ThreeRules(Base):
         self.assertTrue(self.log_bytes().startswith(before))
         self.assertEqual([self.missed(x) for x in self.NAMES], [["2026-12-21"], [], []])
         self.assertEqual([len(self.rows(rule=x)) for x in self.NAMES], [3, 1, 1])
+        self.assertIn("online: forecasts 3, scored 1 of 250, open 2, missed days 1: 2026-12-21",
+                      next(self.dir.glob("status-*.md")).read_text())
         self.run_at(utc("2026-12-28", 17), "2026-12-28")
         self.assertEqual(self.missed("base-rate-v1"), ["2026-12-24"])
 
