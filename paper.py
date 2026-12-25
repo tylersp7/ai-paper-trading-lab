@@ -114,20 +114,30 @@ def _money(x):
 
 
 def _probs(rows, rule):
-    """{the day a position is taken: p_up} for one rule, refusing a row that cannot be."""
-    probs = {}
+    """({the day a position is taken: p_up}, lines naming any row left out) for one rule.
+
+    A row that cannot be the day's forecast (not made for the previous ECB day, or a
+    second one for that day) is left out if it was typed by hand, which is told by the
+    recorder's source note being absent. A row carrying that note is never left out:
+    the script refuses instead, so no forecast the recorder wrote can be hidden."""
+    probs, left = {}, []
     for r in rows:
         if (r["kind"] != "forecast" or r["demo"] or r["series"] != daily.SERIES
                 or r["forecaster"] != rule or r["as_of"] < START):
             continue
         day = r["reference_date"]
         if daily._step(date.fromisoformat(day), -1).isoformat() != r["as_of"]:
-            raise ValueError(f"{rule}: the forecast taken on {day} was not made for the "
-                             "previous ECB day; the log needs a reviewed look")
-        if day in probs:
-            raise ValueError(f"{rule}: two forecasts for {day}; the log needs a reviewed look")
-        probs[day] = r["p_up"]
-    return probs
+            why = "it was not made for the previous ECB day"
+        elif day in probs:
+            why = "another forecast for that day came first"
+        else:
+            probs[day] = r["p_up"]
+            continue
+        if r["note"] == daily.NOTE:
+            raise ValueError(f"{rule}: the recorder's row for {day} cannot be used ({why}); "
+                             "the log needs a reviewed look")
+        left.append(f"  A hand-typed row for {day} is left out of this account: {why}.")
+    return probs, left
 
 
 def report(log, in_force, boots=history_test.BOOTS):
@@ -137,7 +147,7 @@ def report(log, in_force, boots=history_test.BOOTS):
     rows, rates, out = reading._rows(log), _rates(log), []
     first = forward.MIN_RESOLVED
     for rule in daily.RULES:
-        probs = _probs(rows, rule)
+        probs, left = _probs(rows, rule)
         read_at, outcome = found[rule]["read_at"], found[rule]["outcome"]
         sizes = [s for s in (first, 2 * first) if read_at and s <= read_at]
         days = {s: reading_day(rows, rule, s) for s in sizes}
@@ -145,9 +155,10 @@ def report(log, in_force, boots=history_test.BOOTS):
         counts = account(rates, probs, closed)
         out.append(f"{rule}: orders {counts['orders']}, "
                    f"days without an order {counts['quiet']}.")
+        out.extend(left)
         if sizes and not in_force:
             out.append("  Figures are due and hidden. The page hides them for good if "
-                       "recording ended or the research plan lapsed before the reading; "
+                       "recording ended or the research plan lapsed before the rule's last reading; "
                        "pass --plan-in-force to say neither happened.")
             continue
         shown = {size: account(rates, probs, days[size]) for size in sizes}

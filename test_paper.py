@@ -13,6 +13,7 @@ from unittest import mock
 import daily
 import forward
 import paper
+import reading
 import test_reading
 
 COST = F(9, 100000)  # dollars for each euro bought or sold
@@ -144,7 +145,7 @@ class Report(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def make(self, columns, rate=1.25, rates=None, demo=None, real=False, made=None):
+    def make(self, columns, rate=1.25, rates=None, demo=None, real=False, made=None, note=""):
         """columns: {rule: [p, ...]}, one forecast a rate day, every move up."""
         length = max(map(len, columns.values()))
         every = list(rates) if rates else days(max(length + 2, self.N + 4))
@@ -156,7 +157,7 @@ class Report(unittest.TestCase):
             log.add(kind="forecast", id=log.forecasts, logged_at=f"{as_of}T18:00:00Z",
                     series=daily.SERIES, forecaster=rule, as_of=as_of, prior_close=1.0,
                     reference_date=day, resolves_on=every[-1], p_up=p, baseline_p=0.5,
-                    demo=not real, note="", question="q")
+                    demo=not real, note=note, question="q")
 
         for i in range(length):
             placed = []
@@ -168,7 +169,7 @@ class Report(unittest.TestCase):
                 log.add(kind="forecast", id=log.forecasts, logged_at=f"{as_of}T17:00:00Z",
                         series=daily.SERIES, forecaster=rule, as_of=as_of, prior_close=1.0,
                         reference_date=every[i], resolves_on=every[i + 1], p_up=ps[i],
-                        baseline_p=0.5, demo=False, note="", question="q")
+                        baseline_p=0.5, demo=False, note=daily.NOTE, question="q")
                 placed.append((log.forecasts, every[i + 1]))
             for m in placed:
                 log.resolve(m)
@@ -233,14 +234,53 @@ class Report(unittest.TestCase):
         self.assertEqual(paper.reading_day(rows, "online", self.N), every[13])
         self.assertEqual(paper.reading_day(rows, "base-rate-v1", self.N), every[13])
 
-    def test_a_second_or_backdated_row_for_a_position_day_is_refused(self):
-        self.make({"online": [0.6] * 3}, demo={"online": ["2027-01-06", 0.01]}, real=True)
-        with self.assertRaisesRegex(ValueError, "two forecasts for 2027-01-06"):
-            self.text(in_force=False)
-        self.make({"online": [0.6] * 3}, demo={"online": ["2027-01-12", 0.01]}, real=True,
-                  made="2027-01-05")
-        with self.assertRaisesRegex(ValueError, "previous ECB day"):
-            self.text(in_force=False)
+    BAD_ROWS = (("2027-01-06", None, "another forecast for that day came first"),
+                ("2027-01-12", "2027-01-05", "it was not made for the previous ECB day"))
+
+    def test_a_bad_hand_typed_row_is_named_and_changes_nothing(self):
+        """One typing slip must not stop the accounts for good, nor move a figure."""
+        rates, columns = self.walk()
+        self.make(columns, rates=rates)
+        clean = self.text(in_force=True).splitlines()
+        for day, made, why in self.BAD_ROWS:
+            self.make(columns, rates=rates, demo={"online": [day, 0.01]}, real=True, made=made)
+            said = self.text(in_force=True).splitlines()
+            named = f"  A hand-typed row for {day} is left out of this account: {why}."
+            self.assertIn(named, said)
+            said.remove(named)
+            self.assertEqual(said, clean)
+
+    def test_a_row_carrying_the_recorders_note_is_never_left_out(self):
+        for day, made, why in self.BAD_ROWS:
+            self.make({"online": [0.6] * 8}, demo={"online": [day, 0.01]}, real=True,
+                      made=made, note=daily.NOTE)
+            with self.assertRaisesRegex(ValueError, why):
+                self.text(in_force=False)
+
+    def falls_at_500(self, low):
+        """Long from 1.25 throughout; the rate is lower on one day only: {day number: rate}."""
+        rates = {d: 1.25 for d in days(2 * self.N + 4)}
+        for i, rate in low.items():
+            rates[list(rates)[i]] = rate
+        self.make({rule: [0.6] * (2 * self.N) for rule in daily.RULES}, rates=rates)
+        closed = [dict(rule=rule, read_at=2 * self.N, outcome="passes") for rule in daily.RULES]
+        with mock.patch.object(reading, "read_rules", return_value=closed):
+            return next(x for x in self.text(in_force=True).splitlines() if "at 24 results" in x)
+
+    def test_the_two_worst_falls_differ_when_the_first_reading_day_was_the_low(self):
+        said = self.falls_at_500({self.N: 1.172})
+        self.assertIn("closing cost shown at 12 results 5.75%, worst fall not counting it "
+                      "5.74%", said)
+
+    def test_a_later_and_deeper_fall_is_the_same_both_ways(self):
+        said = self.falls_at_500({self.N: 1.172, 20: 1.15})
+        self.assertIn("closing cost shown at 12 results 6.76%, worst fall not counting it "
+                      "6.76%", said)
+
+    def test_a_shortened_option_name_is_not_accepted(self):
+        """`--p` must never stand for the owner's statement that the plan is in force."""
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            paper.main(["--log", str(self.path), "--plan"])
 
     def test_due_figures_stay_hidden_until_the_plan_is_confirmed_in_force(self):
         self.make({rule: [0.99] * self.N for rule in daily.RULES})

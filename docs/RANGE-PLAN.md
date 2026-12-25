@@ -23,7 +23,7 @@ Both use the 259 moves among the last 260 rates up to D.
 - **Recent size:** square root of the weighted mean of the squared moves, weight `0.94^i`, `i` = 0 for the newest (weights divided by their sum).
 - **Year size:** square root of the plain mean of the squared moves. If zero, use the benchmark's bound.
 - **Nothing is fitted.** 0.94 is a common textbook value, recalled, not checked at a source. There is one rule: a second would split the error allowance.
-- **The benchmark is a weak opponent** when big moves bunch. A short-window 80% range is a fairer opponent, and whether to use it, in place of the benchmark or beside it, with the start date, must be settled before any build.
+- **The benchmark is a weak opponent** when big moves bunch. A short-window 80% range is a fairer opponent. Whether to use it (in place of the benchmark or beside it), and the start date, must be settled before any build.
 
 ## Count and pass mark
 
@@ -31,7 +31,7 @@ Both use the 259 moves among the last 260 rates up to D.
 - **Read twice only:** the first 250 rows in the order they were scored and, if needed, the first 500. Before then only counts are shown.
 - **Interval** for the mean of `S(rule) − S(benchmark)`: circular block bootstrap with the percentile rule of `hygiene.py`, blocks of 20, 10,000 resamples, seed 1, at 99.5%.
 - **Pass:** the whole interval below zero, the mean below zero in both halves, and the rule's bound holds 75% to 85% of outcomes.
-- **Otherwise:** a non-pass at 250 goes on to 500. At 500 anything short of a pass is "no result", an interval above zero included. There is no stop for doing worse: on made-up data, a rule no worse than the benchmark had an interval wholly above zero, with bunching, at 250, about 15 to 25 times in 100 (under 1 without).
+- **Otherwise:** a non-pass at 250 goes on to 500. At 500 anything short of a pass is "no result", an interval above zero included. There is no stop for doing worse: on made-up data, a rule exactly as good as the benchmark had an interval wholly above zero, with bunching, at 250, about 15 to 25 times in 100 (under 1 without).
 - **A pass leads to nothing** without a new approval.
 - **Review** at six months, before any reading and on counts only; the plan lapses unless re-approved.
 - **A changed setting is a new name and a count from zero.** If built, this comparison joins the count of attempts in `trials.jsonl`; no earlier verdict changes.
@@ -62,9 +62,9 @@ Invented series only. Each day's variance is `s²(1 − a − b) + a × (last mo
 
 ## No choosing after seeing
 
-The lab has looked at this series once, for direction. So the other settings are fixed here before any real rate is used for this question, and there is **no history run**: the only evidence is rows logged before the outcome. The writer computed and read no move size; from general background, 2020 and 2022 were rougher for the euro than 2019 (unchecked).
+The lab has looked at this series once, for direction. So, apart from the choices left open above and under the decisions below, the settings are fixed here before any real rate is used for this question, and there is **no history run**: the only evidence is rows logged before the outcome. The writer computed and read no move size; from general background, 2020 and 2022 were rougher for the euro than 2019 (unchecked).
 
-## Decisions for Tyler
+## Decisions for the owner
 
 1. **Pass level.** Recommendation: **99.5%**, because its measured false-win rate with bunching (2 to 4 in 100) is about what a 95% label promises (2.5 in 100). At an actual 95% label, a pass by 500 roughly doubles (19 to 38) and so does a false win (5 to 6).
 2. **Build it?** Recommendation: **not now.** Nothing needs it before January 4, and with bunching 8 or 9 runs in 10 ended in "no result" (all of them without). Build it later only as a method exercise.
