@@ -22,7 +22,7 @@ def days(n, start=date(2027, 1, 5)):
     """Made-up rate days: weekdays from the first day a position can be taken."""
     out, d = [], start
     while len(out) < n:
-        if d.weekday() < 5:
+        if daily.is_ecb_day(d):
             out.append(str(d))
         d += timedelta(days=1)
     return out
@@ -82,6 +82,30 @@ class Account(unittest.TestCase):
         self.assertEqual(got["value"], 1000 - lost)  # no later $100 and no later order
         self.assertEqual((got["paid"], got["orders"], got["quiet"]), (1000, 2, 1))
 
+    def test_the_stop_is_measured_from_money_paid_in_after_the_days_payment(self):
+        """Judged from the first $1,000, or before the $100 arrives, it stops at the wrong time."""
+        def on_payment_day(value_before):  # long 720 euros from 1.25, three nights
+            hold = F(900 * 3 * 3, 100 * 365)
+            rate = F("1.25") - (1000 - 720 * COST - hold - value_before) / 720
+            rates = {"2027-01-29": "1.25", "2027-02-01": rate}
+            return paper.account(rates, {"2027-01-29": 0.6})["stopped"]
+        self.assertFalse(on_payment_day(895))  # 995 after the payment, above 990
+        self.assertTrue(on_payment_day(880))   # 980 is below 90% of 1,100, though above 900
+
+    def test_a_value_of_exactly_ninety_percent_does_not_stop(self):
+        hold = F(900 * 3, 100 * 365)
+        rate = F("1.25") - (100 - 720 * COST - hold) / 720
+        got = paper.account({"2027-01-05": "1.25", "2027-01-06": rate}, {"2027-01-05": 0.6})
+        self.assertEqual((got["value"], got["stopped"]), (900, False))
+
+    def test_a_new_side_is_sized_on_money_paid_in_not_on_the_accounts_value(self):
+        rates = {"2027-01-05": "1.25", "2027-01-06": "1.30", "2027-01-07": "1.20"}
+        got = paper.account(rates, {"2027-01-05": 0.6, "2027-01-06": 0.4})
+        long, short = F(900) / F("1.25"), F(900) / F("1.30")
+        expected = (1000 - long * COST + long * F("0.05") - F(900 * 3, 100 * 365)
+                    - (long + short) * COST + short * F("0.10") - F(900, 100 * 365))
+        self.assertEqual(got["value"], expected)
+
     def test_gross_result_uses_the_same_orders_and_stop_with_every_cost_at_zero(self):
         rates = {"2027-01-05": 1.25, "2027-01-06": 1.06, "2027-02-01": 2.0}
         got = paper.account(rates, {d: 0.6 for d in rates})
@@ -120,15 +144,24 @@ class Report(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def make(self, columns, rate=1.25):
+    def make(self, columns, rate=1.25, rates=None, demo=None, real=False, made=None):
         """columns: {rule: [p, ...]}, one forecast a rate day, every move up."""
         length = max(map(len, columns.values()))
-        every = days(length + 2)
+        every = list(rates) if rates else days(max(length + 2, self.N + 4))
         log = test_reading.Log(self.path)
+
+        def extra(rule, day, p):  # one more row, taken on `day`
+            log.forecasts += 1
+            as_of = made or str(daily._step(date.fromisoformat(day), -1))
+            log.add(kind="forecast", id=log.forecasts, logged_at=f"{as_of}T18:00:00Z",
+                    series=daily.SERIES, forecaster=rule, as_of=as_of, prior_close=1.0,
+                    reference_date=day, resolves_on=every[-1], p_up=p, baseline_p=0.5,
+                    demo=not real, note="", question="q")
+
         for i in range(length):
-            made = []
+            placed = []
             for rule, ps in columns.items():
-                if i >= len(ps):
+                if i >= len(ps) or ps[i] is None:
                     continue
                 log.forecasts += 1
                 as_of = "2027-01-04" if i == 0 else every[i - 1]
@@ -136,11 +169,13 @@ class Report(unittest.TestCase):
                         series=daily.SERIES, forecaster=rule, as_of=as_of, prior_close=1.0,
                         reference_date=every[i], resolves_on=every[i + 1], p_up=ps[i],
                         baseline_p=0.5, demo=False, note="", question="q")
-                made.append((log.forecasts, every[i + 1]))
-            for m in made:
+                placed.append((log.forecasts, every[i + 1]))
+            for m in placed:
                 log.resolve(m)
+        for rule, (day, p) in (demo or {}).items():
+            extra(rule, day, p)
         log.save()
-        data = json.dumps(dict(first={d: rate for d in every}, reported={})).encode()
+        data = json.dumps(dict(first=rates or {d: rate for d in every}, reported={})).encode()
         (self.folder / "rates.json").write_bytes(data)
         (self.folder / "head.json").write_text(json.dumps(dict(
             rows=len(log.rows), last_hash=log.rows[-1]["hash"],
@@ -159,6 +194,54 @@ class Report(unittest.TestCase):
                 self.assertNotIn(hidden, said.lower())
         self.assertEqual({p.name: p.read_bytes() for p in self.folder.iterdir()}, before)
 
+    def walk(self):
+        """Moving made-up rates and a different forecast for every rule and day."""
+        chance, rate, rates = random.Random(7), 1.25, {}
+        for d in days(self.N + 4):
+            rates[d] = rate
+            rate = round(rate * (1 + chance.gauss(0, 0.004)), 5)
+        columns = {rule: [chance.choice([0.99, 0.01, 0.5]) for _ in range(self.N)]
+                   for rule in daily.RULES}
+        return rates, columns
+
+    def test_each_account_uses_its_own_rules_forecast_on_the_day_after_it_was_made(self):
+        rates, columns = self.walk()
+        self.make(columns, rates=rates)
+        said = self.text(in_force=True)
+        for rule, ps in columns.items():
+            probs = dict(zip(rates, ps))  # the first is taken on 01-05, one a day after
+            shown = paper.account(rates, probs, through=list(rates)[self.N])
+            line = said.split(f"\n{rule}: " if rule != "online" else f"{rule}: ")[1]
+            self.assertIn(f"account value {paper._money(shown['value'])}, money paid in "
+                          f"$1,000.00, result {paper._money(shown['value'] - 1000)}, result "
+                          f"before costs {paper._money(shown['gross'])}, worst fall "
+                          f"{paper._percent(shown['worst'])}", line.split("\n")[1], rule)
+
+    def test_the_counts_are_the_whole_output_and_skip_a_demo_row(self):
+        self.make({rule: [0.6] * (self.N - 1) for rule in daily.RULES},
+                  demo={"online": ["2027-01-25", 0.01]})
+        counted = f"orders 1, days without an order {self.N + 3}."
+        self.assertEqual(paper.report(self.path, False, boots=500), [
+            f"online: {counted}", f"reversal-v1: {counted}", f"base-rate-v1: {counted}",
+            "Days are counted from 2027-01-05, the first day a position can be taken.",
+            "Paper research only, not advice. The settings are in docs/PAPER-ACCOUNT.md."])
+
+    def test_a_reading_waits_for_the_pair_with_the_benchmark(self):
+        columns = {"online": [0.6] * 13, "base-rate-v1": [None] + [0.5] * 12}
+        self.make(columns)
+        rows, every = forward.read(self.path), days(15)
+        self.assertEqual(paper.reading_day(rows, "online", self.N), every[13])
+        self.assertEqual(paper.reading_day(rows, "base-rate-v1", self.N), every[13])
+
+    def test_a_second_or_backdated_row_for_a_position_day_is_refused(self):
+        self.make({"online": [0.6] * 3}, demo={"online": ["2027-01-06", 0.01]}, real=True)
+        with self.assertRaisesRegex(ValueError, "two forecasts for 2027-01-06"):
+            self.text(in_force=False)
+        self.make({"online": [0.6] * 3}, demo={"online": ["2027-01-12", 0.01]}, real=True,
+                  made="2027-01-05")
+        with self.assertRaisesRegex(ValueError, "previous ECB day"):
+            self.text(in_force=False)
+
     def test_due_figures_stay_hidden_until_the_plan_is_confirmed_in_force(self):
         self.make({rule: [0.99] * self.N for rule in daily.RULES})
         said = self.text(in_force=False)
@@ -175,7 +258,8 @@ class Report(unittest.TestCase):
         self.assertIn("online: orders 1, days without an order 19.", said)
         self.assertNotIn("at 24 results", said)
 
-    def test_the_500_worst_fall_is_refused_until_the_owner_decides(self):
+    def test_the_500_worst_fall_is_printed_both_ways(self):
+        """Neither is chosen for the owner: each is named."""
         even = ([0.7] * 3 + [0.3] * 3) * 4  # neither passes nor stops at the first reading
         self.make({"online": [0.7, 0.7, 0.3] * 8, "reversal-v1": even,
                    "base-rate-v1": [0.5] * 24})
@@ -184,8 +268,8 @@ class Report(unittest.TestCase):
         first = [x for x in said.splitlines() if "at 12 results" in x]
         self.assertTrue(later and first, said)
         for line in later:
-            self.assertIn("worst fall not settled", line)
-            self.assertNotIn("%", line)
+            self.assertIn("counting the closing cost shown at 12 results 0.", line)
+            self.assertIn("not counting it 0.", line)
         self.assertIn("%", first[0])
 
     def test_a_changed_rates_file_is_refused(self):

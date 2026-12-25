@@ -105,8 +105,29 @@ def _rates(log):
     return json.loads(data)["first"]
 
 
+def _percent(x):
+    return f"{float(x) * 100:.2f}%"
+
+
 def _money(x):
     return f"{'-' if x < 0 else ''}${abs(float(x)):,.2f}"
+
+
+def _probs(rows, rule):
+    """{the day a position is taken: p_up} for one rule, refusing a row that cannot be."""
+    probs = {}
+    for r in rows:
+        if (r["kind"] != "forecast" or r["demo"] or r["series"] != daily.SERIES
+                or r["forecaster"] != rule or r["as_of"] < START):
+            continue
+        day = r["reference_date"]
+        if daily._step(date.fromisoformat(day), -1).isoformat() != r["as_of"]:
+            raise ValueError(f"{rule}: the forecast taken on {day} was not made for the "
+                             "previous ECB day; the log needs a reviewed look")
+        if day in probs:
+            raise ValueError(f"{rule}: two forecasts for {day}; the log needs a reviewed look")
+        probs[day] = r["p_up"]
+    return probs
 
 
 def report(log, in_force, boots=history_test.BOOTS):
@@ -116,9 +137,7 @@ def report(log, in_force, boots=history_test.BOOTS):
     rows, rates, out = reading._rows(log), _rates(log), []
     first = forward.MIN_RESOLVED
     for rule in daily.RULES:
-        probs = {r["reference_date"]: r["p_up"] for r in rows
-                 if r["kind"] == "forecast" and not r["demo"] and r["series"] == daily.SERIES
-                 and r["forecaster"] == rule and r["as_of"] >= START}
+        probs = _probs(rows, rule)
         read_at, outcome = found[rule]["read_at"], found[rule]["outcome"]
         sizes = [s for s in (first, 2 * first) if read_at and s <= read_at]
         days = {s: reading_day(rows, rule, s) for s in sizes}
@@ -131,24 +150,29 @@ def report(log, in_force, boots=history_test.BOOTS):
                        "recording ended or the research plan lapsed before the reading; "
                        "pass --plan-in-force to say neither happened.")
             continue
-        for size in sizes:
-            a = account(rates, probs, days[size])
-            fall = (f"worst fall {float(a['worst']) * 100:.2f}%" if size == first else
-                    "worst fall not settled (does the closing cost shown at the first "
-                    "reading stay in it? the owner decides)")
+        shown = {size: account(rates, probs, days[size]) for size in sizes}
+        for size, a in shown.items():
+            fall = f"worst fall {_percent(a['worst'])}"
+            if size != first:  # the page does not say which, so both are named
+                fall = (f"worst fall counting the closing cost shown at {first} results "
+                        f"{_percent(max(a['worst'], shown[first]['worst']))}, worst fall not "
+                        f"counting it {_percent(a['worst'])}")
             out.append(f"  at {size} results, as of {days[size]}: account value "
                        f"{_money(a['value'])}, money paid in {_money(a['paid'])}, result "
                        f"{_money(a['value'] - a['paid'])}, result before costs "
                        f"{_money(a['gross'])}, {fall}")
+    out.append(f"Days are counted from {FIRST_DAY}, the first day a position can be taken.")
     out.append("Paper research only, not advice. The settings are in docs/PAPER-ACCOUNT.md.")
     return out
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="The paper accounts of the locked settings page.")
+    p = argparse.ArgumentParser(description="The paper accounts of the locked settings page.",
+                                allow_abbrev=False)
     p.add_argument("--log", required=True, help="the recorder's forward_log.jsonl")
     p.add_argument("--plan-in-force", action="store_true",
-                   help="recording has not ended and the research plan has not lapsed")
+                   help="you state that recording had not ended and the research plan "
+                        "had not lapsed before the rule's last reading")
     a = p.parse_args(argv)
     log = Path(a.log).expanduser()
     if not log.is_file():
