@@ -95,6 +95,6 @@ All four give the probability that the close on D+2 is above the close on D+1, u
 
 - Today only `online` is recorded. Each rule, once recorded, has its own count. The minimum stays 250 resolved forecasts for one series and one name; counts never pool.
 - The same corrected pass mark applies: ten comparisons at 99.5% each, with the pairs taken on days both rules forecast. Success, the extension to 500 and the stop rule all read the 99.5% interval. The 95% interval that `forward.py score` prints is not the pass mark.
-- **Not yet decided:** whether a live pass must also beat `base-rate-v1`, as a history pass must. It is to be decided, and written here, before the first real row.
+- **Decided by Tyler on 2026-12-25 at 01:22:48 UTC (2026-12-24 local), decided before the run:** a live rule must beat both the coin flip and `base-rate-v1`, the usual share of rising days, as a history pass must (`base-rate-v1` itself is compared with the coin only). Tyler also confirmed that success, the extension to 500 and the stop for doing worse than a coin all read the 99.5% interval.
 - The 250, extend-to-500, stop and time-box rules above are otherwise unchanged.
 
