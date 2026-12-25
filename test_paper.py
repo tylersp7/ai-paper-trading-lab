@@ -248,7 +248,7 @@ class Report(unittest.TestCase):
         for length in (self.N, self.N - 1):  # due and hidden, then not yet due
             self.make({rule: [0.6] * length for rule in daily.RULES},
                       demo={"online": ["2027-01-06", 0.01]}, real=True)
-            self.assertIn("A hand-typed row for 2027-01-06 is left out",
+            self.assertIn("A hand-typed row for the position of 2027-01-06 is left out",
                           self.text(in_force=False), length)
 
     def test_a_bad_row_is_not_used_on_a_day_with_no_other_row(self):
@@ -260,7 +260,7 @@ class Report(unittest.TestCase):
         self.make(columns, demo={"online": [day, 0.99]}, real=True, made="2027-01-05",
                   note="typed by hand")  # any note but the recorder's marks it as typed
         said = self.text(in_force=True)
-        self.assertIn(f"A hand-typed row for {day} is left out", said)
+        self.assertIn(f"A hand-typed row for the position of {day} is left out", said)
         self.assertIn("online: orders 0,", said)
         self.assertEqual([x for x in said.splitlines() if "hand-typed" not in x],
                          clean.splitlines())
@@ -273,7 +273,7 @@ class Report(unittest.TestCase):
         for day, made, why in self.BAD_ROWS:
             self.make(columns, rates=rates, demo={"online": [day, 0.01]}, real=True, made=made)
             said = self.text(in_force=True).splitlines()
-            named = f"  A hand-typed row for {day} is left out of this account: {why}."
+            named = f"  A hand-typed row for the position of {day} is left out of this account: {why}."
             self.assertIn(named, said)
             said.remove(named)
             self.assertEqual(said, clean)
@@ -294,7 +294,7 @@ class Report(unittest.TestCase):
         day = list(rates)[5]
         self.make(columns, rates=rates, demo={"online": [day, 0.01]}, real=True, early=True)
         said = self.text(in_force=True).splitlines()
-        named = (f"  A hand-typed row for {day} is left out of this account: the recorder's "
+        named = (f"  A hand-typed row for the position of {day} is left out of this account: the recorder's "
                  "own row for that day is used.")
         self.assertIn(named, said)
         said.remove(named)
@@ -306,7 +306,7 @@ class Report(unittest.TestCase):
         day = days(8)[5]
         self.make(columns, demo={"online": [day, 0.99]}, real=True)
         said = self.text(in_force=False)
-        self.assertIn(f"  A hand-typed row for {day} is used in this account.", said)
+        self.assertIn(f"  A hand-typed row is the forecast for the position of {day}.", said)
         for hidden in ("$", "%"):
             self.assertNotIn(hidden, said.split("Figures are due")[0])
 
@@ -314,7 +314,35 @@ class Report(unittest.TestCase):
         day = days(self.N + 4)[self.N + 2]
         self.make({rule: [0.99] * self.N for rule in daily.RULES},
                   demo={"base-rate-v1": [day, 0.99]}, real=True)
-        self.assertNotIn("is used in this account", self.text(in_force=True))
+        self.assertNotIn("is the forecast for the position of", self.text(in_force=True))
+
+    def test_a_second_typed_row_never_replaces_the_first(self):
+        def row(p):
+            return dict(kind="forecast", demo=False, series=daily.SERIES, forecaster="online",
+                        as_of="2027-01-05", reference_date="2027-01-06", p_up=p, note="")
+        probs, left, typed = paper._probs([row(0.9), row(0.1)], "online")
+        self.assertEqual((probs, typed), ({"2027-01-06": 0.9}, {"2027-01-06"}))
+        self.assertIn("another forecast for that day came first", left[0])
+
+    def test_a_typed_row_on_the_closing_day_is_not_called_the_forecast(self):
+        """No order is placed on the day an account closes."""
+        day = days(self.N + 4)[self.N]
+        self.make({rule: [0.99] * self.N for rule in daily.RULES},
+                  demo={"base-rate-v1": [day, 0.99]}, real=True)
+        said = self.text(in_force=True)
+        self.assertIn(f"as of {day}", said)
+        self.assertNotIn("is the forecast for the position of", said)
+
+    def test_a_typed_row_for_a_day_with_no_rate_yet_is_not_named(self):
+        every = days(self.N + 4)
+        self.make({rule: [0.99] * (self.N - 1) for rule in daily.RULES},
+                  demo={"online": [every[-2], 0.99]}, real=True)
+        data = json.dumps(dict(first={d: 1.25 for d in every[:-2]}, reported={})).encode()
+        (self.folder / "rates.json").write_bytes(data)
+        head = json.loads((self.folder / "head.json").read_text())
+        head["rates"] = [hashlib.sha256(data).hexdigest()]
+        (self.folder / "head.json").write_text(json.dumps(head))
+        self.assertNotIn("is the forecast for the position of", self.text(in_force=False))
 
     def falls_at_500(self, low):
         """Long from 1.25 throughout; the rate is lower on one day only: {day number: rate}."""

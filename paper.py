@@ -125,7 +125,8 @@ def _probs(rows, rule):
     probs, left, typed = {}, [], set()
 
     def leave_out(day, why):
-        left.append(f"  A hand-typed row for {day} is left out of this account: {why}.")
+        left.append(f"  A hand-typed row for the position of {day} is left out of this "
+                    f"account: {why}.")
 
     for r in rows:
         if (r["kind"] != "forecast" or r["demo"] or r["series"] != daily.SERIES
@@ -169,7 +170,7 @@ def report(log, in_force, boots=history_test.BOOTS):
         out.append(f"{rule}: orders {counts['orders']}, "
                    f"days without an order {counts['quiet']}.")
         out.extend(left)
-        out.extend(f"  A hand-typed row for {day} is used in this account."
+        out.extend(f"  A hand-typed row is the forecast for the position of {day}."
                    for day in sorted(typed) if day in rates and (closed is None or day < closed))
         if sizes and not in_force:
             out.append("  Figures are due and hidden. The page hides them for good if "

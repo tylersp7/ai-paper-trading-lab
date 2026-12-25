@@ -149,6 +149,15 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.tylersp7.paperlab.da
 launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
 ```
 
+That stops it now, but the copied timer file stays and macOS loads it again at your next login. To remove the timer fully, stop it as above and then take the copied file out. Only you run these:
+
+```bash
+launchctl bootout gui/$(id -u)/com.tylersp7.paperlab.daily
+rm ~/Library/LaunchAgents/com.tylersp7.paperlab.daily.plist
+```
+
+Your data in `~/paper-lab-record` is left as it is.
+
 **Read.** Open the newest `status-*.md`; errors also go to `errors.jsonl` and `run.log`. `python3 -B forward.py --log ~/paper-lab-record/data/forward_log.jsonl score` says "too few" and prints no score until a rule has 250 resolved forecasts, then shows only the first 250 scored, or from 500 the first 500. It is not the pass reading in the research plan.
 
 **The pass reading.** `python3 -B reading.py --log ~/paper-lab-record/data/forward_log.jsonl` applies [the research plan](docs/RESEARCH-PLAN.md): each rule is judged on its first 250 scored results and, if extended, its first 500. Before that it prints only counts. It reads the log and changes nothing.
