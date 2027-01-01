@@ -42,14 +42,14 @@ class Log:
         record["hash"] = forward._hash(record)
         self.rows.append(record)
 
-    def forecast(self, rule, day, p, series=daily.SERIES, demo=False):
+    def forecast(self, rule, day, p, series=daily.SERIES, demo=False, note=None, hold=0):
         self.forecasts += 1
         d = date(2020, 1, 1) + timedelta(days=3 * day)
-        ref, out = d + timedelta(days=1), d + timedelta(days=2)
+        ref, out = d + timedelta(days=1), d + timedelta(days=2 + hold)
         self.add(kind="forecast", id=self.forecasts, logged_at=f"{d}T17:00:00Z", series=series,
                  forecaster=rule, as_of=str(d), prior_close=1.0, reference_date=str(ref),
-                 resolves_on=str(out), p_up=p, baseline_p=0.5, demo=demo, note=self.note,
-                 question="q")
+                 resolves_on=str(out), p_up=p, baseline_p=0.5, demo=demo,
+                 note=self.note if note is None else note, question="q")
         return self.forecasts, out
 
     def resolve(self, made, outcome=1):
@@ -419,27 +419,75 @@ class Command(Case):
 
 
 class Strays(Case):
-    def said(self, note):
-        log = Log(self.path, note)
-        for i in range(3):
-            for made in [log.forecast("online", i, 0.6), log.forecast("base-rate-v1", i, 0.5)]:
-                log.resolve(made)
-        log.forecast("online", 3, 0.6)  # not scored yet, so not counted
-        log.save()
+    """A forecast without the recorder's note is left out of the reading, with its result.
+
+    These replace a test that had such results counted and merely named (decided 2026-12-31:
+    leave out stray hand-typed rows, before the rules lock)."""
+
+    LINE = "Scored results left out, from rows the recorder did not write: {}."
+
+    def said(self):
         with mock.patch.object(reading, "_rows", wraps=reading._rows) as reads, \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             reading.main(["--log", str(self.path)])
         self.assertEqual(reads.call_count, 1)  # a run writing between two reads could differ
-        return self.read(), out.getvalue().splitlines()
+        return out.getvalue().splitlines()
 
-    def test_results_from_rows_the_recorder_did_not_write_are_counted_and_change_nothing(self):
-        typed, said = self.said("")
-        plain, clean = self.said(daily.NOTE)
-        self.assertEqual(typed, plain)
-        line = "Scored results from rows the recorder did not write: 6."
-        self.assertIn(line, said)
+    def build(self, days):
+        """days: per day, (rule, p, note[, hold]) in the order written; scored in that order."""
+        log = Log(self.path)
+        for i, day in enumerate(days):
+            for made in [log.forecast(rule, i, p, note=note, hold=sum(hold))
+                         for rule, p, note, *hold in day]:
+                log.resolve(made)
+        log.save()
+        return reading.read_rules(self.path, boots=500), self.said()
+
+    def same_but_for_the_count(self, strayed, plain, left):
+        found, said = strayed
+        self.assertEqual(found, plain[0])
+        line = self.LINE.format(left)
+        self.assertEqual(said.count(line), 1)
         said.remove(line)
-        self.assertEqual(said, clean)
+        self.assertEqual(said, plain[1])
+
+    def day(self, p=0.95):
+        return [("online", p, daily.NOTE), ("base-rate-v1", 0.5, daily.NOTE)]
+
+    def test_a_typed_row_cannot_make_a_reading_due(self):
+        short = [self.day()] * (N - 1)
+        typed = [("online", 0.95, ""), ("base-rate-v1", 0.5, "")]
+        plain = self.build(short + [[]])
+        self.same_but_for_the_count(self.build(short + [typed]), plain, 2)
+        self.assertEqual({r["outcome"] for r in plain[0]}, {"not ready yet"})
+
+    def test_a_typed_row_cannot_change_what_a_reading_says(self):
+        # Last in order it would fall in the first N only if the day before it were left out.
+        full = [self.day()] * N
+        typed = [[("online", 0.02, "another note"), ("base-rate-v1", 0.99, "")]]
+        self.same_but_for_the_count(self.build(typed + full), self.build([[]] + full), 2)
+
+    def test_the_recorders_row_counts_when_a_typed_row_came_first_that_day(self):
+        # Same day, another end date: the log refuses two rows for one price move.
+        both = [("online", 0.02, "", 1), ("base-rate-v1", 0.99, "", 1)] + self.day()
+        self.same_but_for_the_count(self.build([both] * N), self.build([self.day()] * N), 2 * N)
+
+    def test_a_typed_base_row_counts_for_neither_the_base_nor_the_pair(self):
+        typed = [("online", 0.95, daily.NOTE), ("base-rate-v1", 0.5, "")]
+        found, said = self.build([self.day()] * (N - 1) + [typed])
+        by = {r["rule"]: r for r in found}
+        self.assertEqual((by["online"]["results"], by["online"]["paired"]), (N, N - 1))
+        self.assertEqual(by["base-rate-v1"]["results"], N - 1)
+        self.assertEqual(by["online"]["outcome"], "not ready yet")
+        self.assertIn(self.LINE.format(1), said)
+
+    def test_a_log_of_only_typed_rows_reads_as_empty_and_says_how_many(self):
+        typed = [("online", 0.95, ""), ("base-rate-v1", 0.5, "")]
+        found, said = self.build([typed] * N)
+        self.assertEqual([(r["outcome"], r["results"], r["comparisons"]) for r in found],
+                         [("not ready yet", 0, {})] * 3)
+        self.assertEqual(said[3], self.LINE.format(2 * N))
+        self.assertEqual(len(said), 5)
 
 
 if __name__ == "__main__":
