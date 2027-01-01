@@ -20,8 +20,10 @@ BASE = history_test.BASE  # the benchmark, compared with a coin only
 
 def _values(rows):
     """Per rule, in the order scored: Brier score minus a coin's, and minus the benchmark's."""
+    # Only the recorder's rows are read: a typed row is left out, and its result with it.
     made = {r["id"]: r for r in rows if r["kind"] == "forecast" and not r["demo"]
-            and r["series"] == daily.SERIES and r["forecaster"] in daily.RULES}
+            and r["series"] == daily.SERIES and r["forecaster"] in daily.RULES
+            and daily.recorders(r)}
     coin = {name: [] for name in daily.RULES}
     paired = {name: [] for name in daily.RULES if name != BASE}
     moves = {}  # one price move -> rule -> (Brier score, outcome)
@@ -44,8 +46,8 @@ def _values(rows):
 
 
 def unnoted(rows):
-    """How many scored results come from rows without the recorder's note. A count only:
-    every rule is still judged on all its rows."""
+    """How many scored results are left out because their rows lack the recorder's note.
+    A count only."""
     typed = {r["id"] for r in rows if r["kind"] == "forecast" and not r["demo"]
              and r["series"] == daily.SERIES and r["forecaster"] in daily.RULES
              and not daily.recorders(r)}
@@ -164,7 +166,7 @@ def main(argv=None):
             print(line)
     typed = unnoted(rows)
     if typed:
-        print(f"Scored results from rows the recorder did not write: {typed}.")
+        print(f"Scored results left out, from rows the recorder did not write: {typed}.")
     print("Paper research only, not advice. The rules are in docs/RESEARCH-PLAN.md.")
     return 0
 
